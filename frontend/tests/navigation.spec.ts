@@ -49,6 +49,37 @@ async function swipe(target: Locator, direction: 'left' | 'right') {
   }, end)
 }
 
+for (const source of ['persona', 'originale'] as const) {
+  test(`navigazione conserva i risultati filtrati per ${source}`, async ({ page }) => {
+    const { assets } = await fixtures(page, 4, true)
+    const [original, first, unrelated, last] = assets
+    const edits = [first, unrelated, last].map(asset => ({ ...asset, kind: 'edit', media_type: 'image' }))
+    const selected = [edits[0], edits[2]]
+    await page.route('**/api/assets?**', route => {
+      const params = new URL(route.request().url()).searchParams
+      const filtered = params.get('person_id') === 'test-person' || params.get('root_id') === original.id
+      const items = filtered ? selected : params.get('kind') === 'edit' ? edits : [original]
+      return route.fulfill({ json: { items, next: null } })
+    })
+    await page.route('**/api/assets/navigation-image-*', route => route.fulfill({
+      json: [original, ...edits].find(asset => route.request().url().endsWith(`/${asset.id}`)),
+    }))
+    await page.goto(source === 'persona' ? '/explore?mode=faces&person=test-person' : `/assets/${original.id}`)
+    await page.getByRole('link', { name: first.name, exact: true }).click()
+    await expect(page.getByRole('button', { name: 'Immagine precedente' })).toBeDisabled()
+    await page.getByRole('button', { name: 'Immagine successiva' }).click()
+    await expect(page).toHaveURL(new RegExp(`/assets/${last.id}$`))
+    await expect(page.getByRole('button', { name: 'Immagine successiva' })).toBeDisabled()
+    await page.keyboard.press('ArrowLeft')
+    await expect(page).toHaveURL(new RegExp(`/assets/${first.id}$`))
+    await expect(page.getByRole('button', { name: 'Immagine successiva' })).toBeEnabled()
+    await swipe(page.getByRole('button', { name: 'Apri zoom' }), 'left')
+    await expect(page).toHaveURL(new RegExp(`/assets/${last.id}$`))
+    await page.getByRole('button', { name: 'Apri zoom' }).click()
+    await expect(page.locator('.pswp__counter')).toHaveText('2 / 2')
+  })
+}
+
 for (const mode of ['singola', 'multipla']) {
   test(`eliminazione ${mode} non richiede nuovamente il PIN`, async ({ page }) => {
     const { assets } = await fixtures(page, 2, true)

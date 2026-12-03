@@ -1,7 +1,7 @@
 import { useContext, useDeferredValue, useEffect, useRef, useState } from 'react'
 import { useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useWindowVirtualizer } from '@tanstack/react-virtual'
-import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
+import { Link, useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import PhotoSwipe from 'photoswipe'
 import { ArrowDown, ArrowLeft, ArrowUpRight, Check, ChevronLeft, ChevronRight, Copy, Download, Expand, Eye, Layers, Maximize, RotateCcw, Search, SlidersHorizontal, Sparkles, Star, Trash2, Video, WandSparkles, X } from 'lucide-react'
 import { api, queryString } from './api'
@@ -12,6 +12,7 @@ import { useDetailNavigation } from './useDetailNavigation'
 import './video.css'
 
 type Filters = Record<string, string | boolean | undefined>
+type AssetNavigationState = { assetFilters: string }
 
 function DeleteConfirmation({ confirm, close }: { confirm: () => void; close: () => void }) {
   return <Modal title="Spostare nel cestino?" close={close}><div className="form-stack"><div className="result-actions"><button type="button" className="secondary" autoFocus onClick={close}>Annulla</button><button type="button" className="primary" onClick={confirm}><Trash2 size={18} />Sposta nel cestino</button></div></div></Modal>
@@ -55,7 +56,7 @@ export function AssetGrid({ filters, selection, selected, onItems, onOpen }: { f
   if (query.isPending) return <Busy />
   if (!items.length) return <Empty title={filters.media_type === 'video' ? 'Nessun video' : 'Nessuna immagine'} />
   return <div ref={element} className="gallery-grid" style={{ height: virtual.getTotalSize() }}><div className="grid-window">{rows.map(row => <div key={row.key} className="gallery-row" style={{ position: 'absolute', top: 0, width: '100%', transform: `translateY(${row.start - margin}px)`, gridTemplateColumns: `repeat(${columns}, minmax(0, 1fr))`, height: rowHeight }}>{items.slice(row.index * columns, (row.index + 1) * columns).map(asset => <div className="asset-tile" key={asset.id}>
-    <Link to={`/assets/${asset.id}`} className={`asset-image ${selected?.has(asset.id) ? 'selected' : ''}`} onClick={event => { if (onOpen || selection) { event.preventDefault(); (onOpen || selection)?.(asset) } }}><img src={asset.thumb} alt={asset.name} loading="lazy" width={asset.width} height={asset.height} /><span className="asset-badges">{asset.media_type === 'video' ? <span>Video</span> : asset.operation && <span>{asset.operation}</span>}{asset.favorite && <Star size={15} fill="currentColor" />}</span></Link>{selection && <button type="button" className="select-mark" role="checkbox" aria-checked={selected?.has(asset.id) || false} aria-label={`Seleziona ${asset.name}`} title={`Seleziona ${asset.name}`} onClick={() => selection(asset)}>{selected?.has(asset.id) ? <Check size={18} /> : null}</button>}
+    <Link to={`/assets/${asset.id}`} state={{ assetFilters: key } satisfies AssetNavigationState} className={`asset-image ${selected?.has(asset.id) ? 'selected' : ''}`} onClick={event => { if (onOpen || selection) { event.preventDefault(); (onOpen || selection)?.(asset) } }}><img src={asset.thumb} alt={asset.name} loading="lazy" width={asset.width} height={asset.height} /><span className="asset-badges">{asset.media_type === 'video' ? <span>Video</span> : asset.operation && <span>{asset.operation}</span>}{asset.favorite && <Star size={15} fill="currentColor" />}</span></Link>{selection && <button type="button" className="select-mark" role="checkbox" aria-checked={selected?.has(asset.id) || false} aria-label={`Seleziona ${asset.name}`} title={`Seleziona ${asset.name}`} onClick={() => selection(asset)}>{selected?.has(asset.id) ? <Check size={18} /> : null}</button>}
   </div>)}</div>)}</div>{query.hasNextPage && <button type="button" className="secondary grid-loading" disabled={query.isFetchingNextPage} onClick={() => query.fetchNextPage()}>{query.isFetchingNextPage ? 'Caricamento...' : 'Carica altre immagini'}</button>}</div>
 }
 
@@ -101,6 +102,7 @@ export function Gallery({ kind }: { kind: 'original' | 'edit' }) {
 
 export function AssetDetail() {
   const { id } = useParams(); const cache = useQueryClient(); const navigate = useNavigate(); const notice = useContext(Notice)
+  const navigationState = useLocation().state as AssetNavigationState | null
   const asset = useQuery({ queryKey: ['asset', id], queryFn: () => api<Asset>(`/assets/${id}`), refetchInterval: 3000 })
   const capabilities = useQuery<StudioSession>({ queryKey: ['session'], enabled: false })
   const people = useQuery({ queryKey: ['people'], queryFn: () => api<Person[]>('/people') })
@@ -118,7 +120,8 @@ export function AssetDetail() {
   useEffect(() => {
     if (value?.analysis === 'done') cache.invalidateQueries({ queryKey: ['people'] })
   }, [value?.id, value?.analysis, cache])
-  const navigation = useDetailNavigation(`/assets?kind=${value?.kind || 'original'}&media_type=${value?.media_type || 'image'}`, id, value?.kind === 'edit' ? '/edits' : '/assets', !!value)
+  const navigationFilters = navigationState?.assetFilters ?? queryString({ kind: value?.kind || 'original', media_type: value?.media_type || 'image', deleted: value?.deleted })
+  const navigation = useDetailNavigation(`/assets?${navigationFilters}`, id, '/assets', !!value, navigationState)
   useEffect(() => () => { zoomRequest.current += 1; zoomOpening.current = false; photoViewer.current?.destroy(); photoViewer.current = null }, [id])
   useEffect(() => { window.scrollTo(0, 0); setCompare(false); setComposer(null); setConfirmDelete(false) }, [id])
   async function mutate(path: string, method: string, payload: unknown) {
@@ -140,8 +143,12 @@ export function AssetDetail() {
     const items: Asset[] = []
     let offset: number | null = 0
     const slides: { src: string; msrc: string; width: number; height: number; alt: string }[] = []
+    const zoomFilters = new URLSearchParams(navigationFilters)
+    zoomFilters.set('media_type', 'image')
+    zoomFilters.set('limit', '100')
     async function loadPage() {
-      const page = await api<Page<Asset>>(`/assets?kind=${value!.kind}&media_type=image&deleted=${value!.deleted}&limit=100&offset=${offset}`)
+      zoomFilters.set('offset', String(offset))
+      const page = await api<Page<Asset>>(`/assets?${zoomFilters}`)
       items.push(...page.items)
       slides.push(...page.items.map(item => ({ src: `/api/assets/${item.id}/file/original`, msrc: item.preview, width: item.width, height: item.height, alt: item.name })))
       offset = page.next
@@ -198,7 +205,7 @@ export function AssetDetail() {
     const source = value.input || value.original
     return <><div className="section-toolbar"><Link to="/edits?media_type=video" className="back-link"><ArrowLeft size={17} />Video</Link><div className="detail-navigation"><IconButton label="Risultato precedente" disabled={!navigation.hasPrevious} onClick={navigation.previous}><ChevronLeft /></IconButton><IconButton label="Risultato successivo" disabled={!navigation.hasNext} onClick={navigation.next}><ChevronRight /></IconButton></div></div>
       <div className="page-heading"><h1>{value.name}</h1></div>
-      <video key={value.id} className="asset-video" controls playsInline preload="metadata" poster={value.preview} src={`/api/assets/${value.id}/file/original`} aria-label={value.name} />
+      <video key={value.id} className="asset-video" controls loop playsInline preload="metadata" poster={value.preview} src={`/api/assets/${value.id}/file/original`} aria-label={value.name} />
       <div className="section-toolbar"><span className="metadata">{value.width} × {value.height}{value.duration_seconds ? ` · ${value.duration_seconds.toFixed(1)} s` : ''}</span><div className="action-icons"><IconButton label="Preferito" onClick={() => void mutate(`/assets/${id}`, 'PATCH', { favorite: !value.favorite })}><Star fill={value.favorite ? 'currentColor' : 'none'} /></IconButton><a className="icon-button" title="Scarica MP4" aria-label="Scarica MP4" href={`/api/assets/${id}/file/original?download=true`}><Download size={20} /></a><IconButton label={value.deleted ? 'Ripristina video' : 'Sposta nel cestino'} onClick={() => { if (value.deleted) void mutate(`/assets/${id}`, 'PATCH', { deleted: false }); else setConfirmDelete(true) }}>{value.deleted ? <RotateCcw size={20} /> : <Trash2 size={20} />}</IconButton></div></div>
       {source && <div className="lineage"><Link to={`/assets/${source.id}`}><img src={source.thumb} alt="" /><div><small>Immagine sorgente</small><strong>{source.name}</strong></div><ArrowUpRight size={18} /></Link></div>}
       {value.job && <section className="detail-section"><div className="section-toolbar"><h2>Prompt utilizzato</h2>{capabilities.data?.img2video && source && !source.deleted && <button className="secondary" onClick={() => setComposer({ operation: 'img2video', action: 'repeat' })}><RotateCcw size={18} />Rigenera</button>}</div><p className="prompt-text">{value.job.instruction}</p>{value.job.prompt_id && <Link className="text-link" to={`/prompts/${value.job.prompt_id}`}>Apri prompt · v{value.job.prompt_version}<ArrowUpRight size={16} /></Link>}</section>}

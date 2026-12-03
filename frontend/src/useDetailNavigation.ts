@@ -5,7 +5,7 @@ import { useNavigate } from 'react-router-dom'
 import { api } from './api'
 import type { Page } from './api'
 
-export function useDetailNavigation(path: string, id: string | undefined, route: string, enabled = true) {
+export function useDetailNavigation(path: string, id: string | undefined, route: string, enabled = true, state?: unknown) {
   const navigate = useNavigate()
   const start = useRef<{ x: number; y: number } | null>(null)
   const query = useInfiniteQuery({ queryKey: ['detail-navigation', path], enabled, initialPageParam: 0,
@@ -18,7 +18,7 @@ export function useDetailNavigation(path: string, id: string | undefined, route:
   useEffect(() => {
     if (enabled && query.hasNextPage && !query.isFetching && !query.isError && (index < 0 || index >= items.length - 2)) query.fetchNextPage()
   }, [enabled, index, items.length, query.hasNextPage, query.isFetching, query.isError])
-  function move(target: string | undefined) { if (target) navigate(`${route}/${target}`, { replace: true }) }
+  function move(target: string | undefined) { if (target) navigate(`${route}/${target}`, { replace: true, state }) }
   useEffect(() => {
     function keydown(event: KeyboardEvent) {
       if (event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey || document.querySelector('dialog[open], .pswp--open') || (event.target as HTMLElement)?.closest('input, textarea, select, video, [contenteditable="true"]')) return
@@ -27,7 +27,7 @@ export function useDetailNavigation(path: string, id: string | undefined, route:
     }
     window.addEventListener('keydown', keydown)
     return () => window.removeEventListener('keydown', keydown)
-  }, [previous, next, route])
+  }, [previous, next, route, state])
   return { previous: () => move(previous), next: () => move(next), hasPrevious: !!previous, hasNext: !!next,
     onTouchStart(event: TouchEvent) {
       if (event.touches.length !== 1 || (event.target as HTMLElement).closest('button:not(.stage-image), a, input, textarea, select')) { start.current = null; return }
