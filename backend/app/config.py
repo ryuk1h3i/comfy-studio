@@ -1,5 +1,7 @@
+import json
 import os
 from pathlib import Path
+from urllib.parse import urlsplit
 
 DATA = Path(os.getenv("DATA_DIR", "data")).resolve()
 DATA.mkdir(parents=True, exist_ok=True)
@@ -19,6 +21,32 @@ if not ADMIN_PASSWORD or len(SESSION_SECRET) < 32:
     raise RuntimeError("Impostare ADMIN_PASSWORD e SESSION_SECRET (almeno 32 caratteri).")
 COOKIE_SECURE = os.getenv("COOKIE_SECURE", "true" if PRODUCTION else "false").lower() == "true"
 COMFYUI_URL = os.getenv("COMFYUI_URL", "http://127.0.0.1:8188").rstrip("/")
+OPERATIONS = frozenset({"create", "edit", "upscale", "img2video"})
+
+
+def comfy_nodes(raw):
+    entries = json.loads(raw) if raw else [{"id": "default", "url": COMFYUI_URL, "operations": ["create", "edit", "upscale"]}]
+    if not isinstance(entries, list) or not entries:
+        raise ValueError("COMFYUI_NODES deve essere una lista non vuota")
+    nodes = {}
+    urls = set()
+    for entry in entries:
+        identity, url, operations = entry["id"], entry["url"].rstrip("/"), entry["operations"]
+        parts = urlsplit(url)
+        if (not isinstance(identity, str) or not identity or len(identity) > 64 or identity in nodes
+                or url in urls or parts.scheme not in {"http", "https"} or not parts.hostname
+                or parts.username or parts.query or parts.fragment or not isinstance(operations, list)
+                or not operations or not set(operations) <= OPERATIONS):
+            raise ValueError("Nodo non valido in COMFYUI_NODES")
+        nodes[identity] = {"url": url, "operations": frozenset(operations)}
+        urls.add(url)
+    return nodes
+
+
+COMFYUI_NODES = comfy_nodes(os.getenv("COMFYUI_NODES"))
+OLLAMA_URL = os.getenv("OLLAMA_URL", "").rstrip("/")
+OLLAMA_MODEL = os.getenv("OLLAMA_MODEL", "").strip()
+OLLAMA_SYSTEM_PROMPT = os.getenv("OLLAMA_SYSTEM_PROMPT", "Riscrivi la bozza come un prompt chiaro e concreto, preservandone lingua e intento.")
 IMMICH_ML_URL = os.getenv("IMMICH_ML_URL", "").rstrip("/")
 ML_PROTOCOL = os.getenv("IMMICH_ML_PROTOCOL", "pipeline")
 CLIP_MODEL = os.getenv("CLIP_MODEL", "XLM-Roberta-Base-ViT-B-32__laion5b_s13b_b90k")

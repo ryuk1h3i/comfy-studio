@@ -21,7 +21,7 @@ export function useDetailNavigation(path: string, id: string | undefined, route:
   function move(target: string | undefined) { if (target) navigate(`${route}/${target}`, { replace: true }) }
   useEffect(() => {
     function keydown(event: KeyboardEvent) {
-      if (event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey || document.querySelector('dialog[open], .pswp--open') || (event.target as HTMLElement)?.closest('input, textarea, select, [contenteditable="true"]')) return
+      if (event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey || document.querySelector('dialog[open], .pswp--open') || (event.target as HTMLElement)?.closest('input, textarea, select, video, [contenteditable="true"]')) return
       if (event.key === 'ArrowLeft' && previous) { event.preventDefault(); move(previous) }
       if (event.key === 'ArrowRight' && next) { event.preventDefault(); move(next) }
     }

@@ -10,7 +10,15 @@ TEMPLATES = {
     "create": "flux2-klein-9b-q4-create-api.json",
     "edit": "flux2-klein-9b-q4-edit-api.json",
     "upscale": "seedvr2-upscale-api.json",
+    "img2video": "wan2.2-14b-i2v-api.json",
 }
+INPUT_NODES = {"edit": "4", "upscale": "1", "img2video": "97"}
+SEED_INPUTS = {"upscale": ("66:54", "seed"), "img2video": ("129:86", "noise_seed")}
+OUTPUT_NODES = {"create": "19", "edit": "19", "upscale": "9", "img2video": "108"}
+
+
+def seed_input(operation):
+    return SEED_INPUTS.get(operation, ("13", "noise_seed"))
 
 
 def validate_settings(value):
@@ -45,17 +53,19 @@ def new_seed(previous):
 def build(operation, settings, instruction, template=None):
     key = operation
     prompt = copy.deepcopy(template) if template is not None else json.loads((WORKFLOWS / TEMPLATES[key]).read_text())
-    seed_node, seed_key = ("66:54", "seed") if operation == "upscale" else ("13", "noise_seed")
+    seed_node, seed_key = seed_input(operation)
     settings = copy.deepcopy(settings)
     settings.setdefault("seed", prompt[seed_node]["inputs"][seed_key])
     prompt[seed_node]["inputs"][seed_key] = settings["seed"]
-    if operation == "upscale":
-        prompt["1"]["inputs"]["image"] = "__STUDIO_INPUT__"
+    if operation in INPUT_NODES:
+        prompt[INPUT_NODES[operation]]["inputs"]["image"] = "__STUDIO_INPUT__"
+    if operation == "img2video":
+        prompt["129:93"]["inputs"]["text"] = instruction
+    elif operation == "upscale":
         prompt["66:57"]["inputs"]["resize_type.multiplier"] = settings["upscale_factor"]
     else:
         prompt["7"]["inputs"]["text"] = instruction
         if operation == "edit":
-            prompt["4"]["inputs"]["image"] = "__STUDIO_INPUT__"
             prompt["5"]["inputs"]["megapixels"] = settings["edit_resolution"]
         else:
             for node_id in ("15", "16"):

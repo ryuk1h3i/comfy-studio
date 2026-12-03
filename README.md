@@ -6,7 +6,9 @@ Su telefono la navigazione secondaria e nel menu hamburger. Il menu include Impo
 
 ## Funzioni
 
-- Prompt con ricerca, categorie, tag, preferiti, versioni immutabili e immagini generate. Cinque slot rapidi opzionali, senza limite di cinque prompt in libreria.
+- Librerie prompt **Foto** e **Video** con ricerca, categorie, tag, preferiti, versioni e risultati. Cinque slot rapidi opzionali per i prompt Foto.
+- **Genera video** da un originale o da un'immagine generata, con prompt libero o salvato. Gli MP4 sono negli Edits, filtrabili per tipo, con player, download e immagine sorgente.
+- **Migliora prompt** invia la bozza Foto o Video all'Ollama configurato e propone una riscrittura modificabile, senza salvare il prompt.
 - Importazione bulk dal pulsante accanto alla ricerca prompt: incollare i testi separati da `---` su una riga dedicata, oppure scegliere un separatore letterale diverso. Il modulo suggerisce il separatore e blocca l'importazione se non lo trova su una riga dedicata o se ci sono meno di due prompt non vuoti. Anteprima con titoli modificabili e categoria comune; massimo 100 prompt per importazione atomica. Nel dettaglio prompt, **Modifica immagine** apre la galleria per scegliere un originale o un edit e precompila il composer.
 - Originali JPEG/PNG/WebP da file, fotocamera, trascinamento o clipboard. Anteprima e conferma prima del caricamento; nessun avvio GPU automatico. Originali immutati, copia normalizzata per ComfyUI e anteprime senza EXIF.
 - Griglie virtualizzate, viewer PhotoSwipe con pinch/zoom, dettagli scorrevoli e download. Lineage con originale radice e input immediato per edit di edit e upscale; create senza originale fittizio.
@@ -19,11 +21,12 @@ Su telefono la navigazione secondaria e nel menu hamburger. Il menu include Impo
 
 ## Requisiti e architettura
 
-React/TypeScript/Vite, FastAPI/SQLAlchemy/Alembic, PostgreSQL/pgvector e filesystem persistente. Nessun Redis. Compose avvia database, API, worker generazione, worker analisi e frontend/proxy. **Non avvia ComfyUI, Immich server o Immich ML.** Richiede Docker Compose sul server. I tre workflow sono inclusi nella directory `workflows/`:
+React/TypeScript/Vite, FastAPI/SQLAlchemy/Alembic, PostgreSQL/pgvector e filesystem persistente. Nessun Redis. Compose avvia database, API, worker generazione, worker analisi e frontend/proxy. **Non avvia ComfyUI, Ollama, Immich server o Immich ML.** Richiede Docker Compose sul server. I workflow sono inclusi nella directory `workflows/`:
 
 - [workflows/flux2-klein-9b-q4-create-api.json](workflows/flux2-klein-9b-q4-create-api.json)
 - [workflows/flux2-klein-9b-q4-edit-api.json](workflows/flux2-klein-9b-q4-edit-api.json)
 - [workflows/seedvr2-upscale-api.json](workflows/seedvr2-upscale-api.json)
+- [workflows/wan2.2-14b-i2v-api.json](workflows/wan2.2-14b-i2v-api.json)
 
 Modelli e nodi devono essere gia disponibili in ComfyUI. Il frontend non contatta direttamente i servizi remoti. La prima analisi puo richiedere download dei modelli sull'host ML.
 
@@ -69,6 +72,22 @@ studio.example.internal {
 Il certificato deve essere attendibile dal telefono: installare la CA locale o usare un certificato valido. HTTPS e necessario per PWA e lettura esplicita clipboard. Non esporre PostgreSQL, ComfyUI o ML su Internet. `COOKIE_SECURE=true` e il default di produzione; su HTTP il browser non conservera il cookie. Per una prova esclusivamente locale HTTP impostare temporaneamente `COOKIE_SECURE=false`, senza pubblicare l'istanza. `BIND_ADDRESS` sceglie l'interfaccia del proxy; non pubblicare l'API direttamente.
 
 Da Impostazioni verificare gli endpoint e provare **Inferenza ML**: il ping non prova compatibilita dei modelli. Impostare LoRA gia presenti in ComfyUI o rimuoverli tutti.
+
+### Nodi ComfyUI e video
+
+Con il solo `COMFYUI_URL` rimangono disponibili creazione, modifica e upscale sul nodo `default`. Per aggiungere nodi o abilitare Wan, configurare `COMFYUI_NODES` in `.env`, dal piu potente al meno potente:
+
+```dotenv
+COMFYUI_NODES='[{"id":"default","url":"http://gpu-fast.lan:8188","operations":["create","edit","upscale","img2video"]},{"id":"gpu-secondaria","url":"http://gpu-backup.lan:8188","operations":["create","edit"]}]'
+```
+
+Studio sceglie il primo nodo compatibile senza job attivi o pendenti e assegna al massimo un job per nodo. La Coda mostra assegnazione e stato online/occupato/offline. Le disponibilita vengono rilevate prima dell'invio; altri client ComfyUI possono inviare nello stesso intervallo. Usare nodi dedicati per evitare questa concorrenza. I job non vengono duplicati dopo un invio incerto: verificare il nodo assegnato prima di risolverli o riprovarli. In un aggiornamento, conservare `default` allo stesso URL che gestiva i job gia inviati, o terminare quei job prima di cambiare endpoint. Non riusare l'ID di un nodo per un host diverso quando ha job da recuperare.
+
+Su ogni nodo Flux installare gli stessi modelli, pesi LoRA e versioni dei componenti richiesti. Studio propone le LoRA comuni ai nodi Flux raggiungibili quando tutti rispondono; la corrispondenza dei file e responsabilita dell'amministratore. Abilitare `upscale` solo dove e installato SeedVR2. Abilitare `img2video` solo dove sono disponibili i nodi dell'export e i modelli Wan 2.2 I2V 14B high/low FP8, UMT5 XXL, VAE Wan 2.1, le due LoRA LightX2V e RIFE 4.26. I nomi esatti sono nel workflow. La versione iniziale usa 480 x 640, durata nominale 5 s e output a 29.5 fps con RIFE. Il backend usa il pacchetto FFmpeg dell'immagine Docker per leggere metadati e poster dei file MP4/H.264 (massimo 150 MB). Verificare sul server che l'export funzioni con la versione ComfyUI installata prima di abilitare il nodo.
+
+### Assistente Ollama
+
+Impostare `OLLAMA_URL` (ad esempio `http://llm.lan:11434`) e `OLLAMA_MODEL` con il nome esatto di un modello gia installato su quell'host. `OLLAMA_SYSTEM_PROMPT` e facoltativo; la richiesta aggiunge il contesto Foto/Video e chiede solo il prompt riscritto. Lasciare entrambi vuoti per nascondere l'assistente. Il testo della bozza viene inviato all'host Ollama quando si preme **Migliora prompt**; non vengono inviati file o altri campi. Utilizzare un host fidato su LAN/VPN. **Scarta** ripristina la bozza e solo **Salva prompt** scrive nella libreria.
 
 ## Blocco privacy con PIN
 

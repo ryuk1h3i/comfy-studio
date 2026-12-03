@@ -8,6 +8,9 @@ import { Busy, Empty, ErrorBox, IconButton, Notice, PersonNameDialog } from './u
 import { PrivacySettings } from './Privacy'
 
 const labels: Record<string, string> = { queued: 'In attesa', submitting: 'Invio', running: 'In elaborazione', succeeded: 'Completato', failed: 'Fallito', cancelled: 'Annullato', needs_attention: 'Da verificare' }
+const operations: Record<string, string> = { create: 'Creazione immagine', edit: 'Modifica immagine', upscale: 'Upscale', img2video: 'Generazione video' }
+const nodeLabels = { idle: 'Libero', busy: 'Occupato', offline: 'Offline' }
+type ComfyNode = { id: string; state: keyof typeof nodeLabels; operations: string[] }
 
 export function JobProgress({ job }: { job: Job }) {
   if (!['running', 'submitting'].includes(job.status)) return null
@@ -26,6 +29,7 @@ export function Queue() {
   const cache = useQueryClient(); const notice = useContext(Notice)
   const jobs = useQuery({ queryKey: ['jobs'], queryFn: () => api<Job[]>('/jobs'), refetchInterval: 3000 })
   const settings = useQuery({ queryKey: ['settings'], queryFn: () => api<Settings>('/settings') })
+  const nodes = useQuery({ queryKey: ['comfy-nodes'], queryFn: () => api<ComfyNode[]>('/comfy/nodes'), refetchInterval: 10000 })
   const [busy, setBusy] = useState('')
   async function act(job: Job, action: string) {
     setBusy(job.id)
@@ -37,7 +41,20 @@ export function Queue() {
     } catch (reason) { notice((reason as Error).message) } finally { setBusy('') }
   }
   return <><Link className="back-link" to="/originals"><ArrowLeft size={17} />Archivio</Link><div className="page-heading"><div><span className="eyebrow">ELABORAZIONE</span><h1>Coda</h1></div><button className="secondary" onClick={async () => { try { await api('/settings', 'PUT', { queue_paused: !settings.data?.queue_paused }); cache.invalidateQueries({ queryKey: ['settings'] }) } catch (reason) { notice((reason as Error).message) } }}>{settings.data?.queue_paused ? <Play size={18} /> : <Pause size={18} />}{settings.data?.queue_paused ? 'Riprendi' : 'Pausa'}</button></div><ErrorBox error={jobs.error} />
-    {jobs.isPending ? <Busy /> : !jobs.data?.length ? <Empty title="La coda è vuota" /> : <div className="job-list">{jobs.data.map(job => <article className="job-row" key={job.id}><div className={`status-mark ${job.status}`} /><div className="job-content"><div className="section-toolbar"><strong>{job.operation === 'create' ? 'Creazione immagine' : job.operation === 'edit' ? 'Modifica immagine' : 'Upscale'}</strong><span className={`status-label ${job.status}`}>{labels[job.status] || job.status}</span></div><p>{job.instruction || `Upscale ${job.settings.upscale_factor}x`}</p><JobProgress job={job} /><small>{job.progress} · Seed {job.settings.seed}</small><JobResults job={job} />{job.error && <ErrorBox error={job.error} />}<div className="job-actions">{job.status === 'queued' && <><IconButton label="Aumenta priorità" disabled={busy === job.id} onClick={() => act(job, 'priority')}><ArrowUp size={18} /></IconButton><IconButton label="Annulla lavoro" disabled={busy === job.id} onClick={() => act(job, 'cancel')}><X size={18} /></IconButton></>}{job.status === 'failed' && <button className="secondary" disabled={busy === job.id} onClick={() => act(job, 'retry')}><RotateCcw size={16} />Riprova</button>}{job.status === 'needs_attention' && <>{job.comfy_id && <button className="secondary" disabled={busy === job.id} onClick={() => act(job, 'recover')}><RotateCcw size={16} />Recupera risultato</button>}<button className="secondary" disabled={busy === job.id} onClick={() => { if (confirm('Hai verificato in ComfyUI che il lavoro non sia più attivo?')) act(job, 'resolve') }}><Check size={16} />Conferma verifica ComfyUI</button></>}</div></div></article>)}</div>}
+    {nodes.data && <div className="diagnostics" aria-label="Nodi ComfyUI">{nodes.data.map(node => <div key={node.id}><strong>{node.id}</strong><span title={node.operations.map(operation => operations[operation]).join(', ')}>{nodeLabels[node.state]}</span></div>)}</div>}
+    {jobs.isPending ? <Busy /> : !jobs.data?.length ? <Empty title="La coda è vuota" /> : <div className="job-list">{jobs.data.map(job => <article className="job-row" key={job.id}>
+      <div className={`status-mark ${job.status}`} />
+      <div className="job-content">
+        <div className="section-toolbar"><strong>{operations[job.operation] || job.operation}</strong><span className={`status-label ${job.status}`}>{labels[job.status] || job.status}</span></div>
+        <p>{job.instruction || `Upscale ${job.settings.upscale_factor}x`}</p><JobProgress job={job} />
+        <small>{job.progress} · Seed {job.settings.seed}{job.comfy_node && ` · Nodo: ${job.comfy_node}`}</small><JobResults job={job} />{job.error && <ErrorBox error={job.error} />}
+        <div className="job-actions">
+          {job.status === 'queued' && <><IconButton label="Aumenta priorità" disabled={busy === job.id} onClick={() => act(job, 'priority')}><ArrowUp size={18} /></IconButton><IconButton label="Annulla lavoro" disabled={busy === job.id} onClick={() => act(job, 'cancel')}><X size={18} /></IconButton></>}
+          {job.status === 'failed' && <button className="secondary" disabled={busy === job.id} onClick={() => act(job, 'retry')}><RotateCcw size={16} />Riprova</button>}
+          {job.status === 'needs_attention' && <>{job.comfy_id && <button className="secondary" disabled={busy === job.id} onClick={() => act(job, 'recover')}><RotateCcw size={16} />Recupera risultato</button>}<button className="secondary" disabled={busy === job.id} onClick={() => { if (confirm('Hai verificato sul nodo ComfyUI assegnato che il lavoro non sia più attivo?')) act(job, 'resolve') }}><Check size={16} />Conferma verifica ComfyUI</button></>}
+        </div>
+      </div>
+    </article>)}</div>}
   </>
 }
 

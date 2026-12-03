@@ -3,7 +3,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link, NavLink, Navigate, Route, Routes, useLocation } from 'react-router-dom'
 import { Aperture, Images, Layers, ListOrdered, Settings2, TextCursorInput, LogIn, Menu, Sun, Moon, Monitor, LoaderCircle, CircleCheck, CircleAlert, ScanFace, LockKeyhole } from 'lucide-react'
 import { api, setCsrf } from './api'
-import type { Job } from './api'
+import type { Job, StudioSession } from './api'
 import { Busy, ErrorBox, IconButton, Modal, Notice } from './ui'
 import { AssetDetail, Gallery } from './Gallery'
 import { PromptDetail, Prompts } from './Prompts'
@@ -21,7 +21,7 @@ function Login({ done }: { done: () => void }) {
 export default function App() {
   const cache = useQueryClient()
   const session = useQuery({ queryKey: ['session'], queryFn: async () => {
-    const result = await api<{ csrf: string; development: boolean }>('/session')
+    const result = await api<StudioSession>('/session')
     setCsrf(result.csrf)
     return result
   }, retry: false })

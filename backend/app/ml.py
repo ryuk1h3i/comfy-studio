@@ -200,7 +200,7 @@ async def analysis_loop():
             await asyncio.sleep(10)
             continue
         with session() as database:
-            asset = database.scalar(select(Asset).where(Asset.deleted.is_(False), Asset.analysis.in_(["pending", "failed"]),
+            asset = database.scalar(select(Asset).where(Asset.deleted.is_(False), Asset.media_type == "image", Asset.analysis.in_(["pending", "failed"]),
                                                        Asset.analysis_attempts < 5, Asset.analysis_after <= time.time()).order_by(Asset.created).limit(1))
             asset_id = asset.id if asset else None
         if not asset_id:

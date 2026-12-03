@@ -1,5 +1,8 @@
+export type MediaType = 'image' | 'video'
+export interface StudioSession { csrf: string; development: boolean; img2video?: boolean; prompt_assistant?: boolean }
 export interface Preset {
   id: string; title: string; text: string; category: string; tags: string[];
+  media_type?: MediaType
   favorite: boolean; version: number; archived?: boolean; results?: number; latest_thumb?: string | null; versions?: { version: number; text: string; title: string }[]
 }
 export interface Settings {
@@ -10,11 +13,12 @@ export interface Job {
   id: string; operation: string; status: string; priority: number; input_id: string | null;
   root_id: string | null; prompt_id: string | null; prompt_version: number | null;
   instruction: string; settings: Settings & { seed: number }; progress: string; error: string;
-  created: string; comfy_id: string | null
+  created: string; comfy_id: string | null; comfy_node?: string | null
   duration_seconds?: number | null; outputs?: { id: string; name: string; thumb: string }[]
 }
 export interface Asset {
   id: string; kind: string; name: string; width: number; height: number; mime: string;
+  media_type?: MediaType; duration_seconds?: number | null
   thumb: string; preview: string; favorite: boolean; deleted: boolean; analysis: string; analysis_error: string;
   job_id: string | null; input_id: string | null; root_id: string | null; operation?: string; prompt_id?: string | null;
   job?: Job | null; original?: Asset | null; input?: Asset | null;

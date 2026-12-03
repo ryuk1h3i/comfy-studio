@@ -2,9 +2,9 @@ import copy
 from sqlalchemy import select
 from fastapi import HTTPException
 
-from .config import DEFAULTS
+from .config import COMFYUI_NODES, DEFAULTS
 from .db import Asset, Job, Prompt, Settings, now
-from .workflows import build, new_seed, validate_settings
+from .workflows import INPUT_NODES, build, new_seed, seed_input, validate_settings
 
 
 def current_settings(database):
@@ -45,14 +45,20 @@ def enqueue(database, payload):
         settings = validate_settings(settings)
     if payload.action == "normal" and operation != "upscale":
         selected_id = payload.prompt_id
-        if not selected_id and payload.use_active:
+        if not selected_id and payload.use_active and operation != "img2video":
             selected_id = settings.get("quick_slots", {}).get(settings.get("active_slot", "0"))
         if selected_id:
             preset = database.get(Prompt, selected_id)
             if not preset or preset.archived:
                 raise HTTPException(404, "Prompt non disponibile")
+            if preset.media_type != ("video" if operation == "img2video" else "image"):
+                raise HTTPException(400, "Tipo di prompt non compatibile")
             prompt_id, version = preset.id, preset.version
             instruction = "\n\n".join(part for part in (preset.text, instruction) if part)
+    if asset and (asset.deleted or asset.media_type != "image"):
+        raise HTTPException(400, "Seleziona un'immagine disponibile")
+    if operation == "img2video" and not any(operation in node["operations"] for node in COMFYUI_NODES.values()):
+        raise HTTPException(503, "Nessun nodo ComfyUI configurato per generare video")
     if operation != "create" and not asset:
         raise HTTPException(400, "Seleziona un'immagine")
     if operation == "create" and asset:
@@ -65,10 +71,10 @@ def enqueue(database, payload):
         import hashlib
         import json
         graph, snapshot = copy.deepcopy(template), settings
-        seed_node, seed_key = ("66:54", "seed") if operation == "upscale" else ("13", "noise_seed")
+        seed_node, seed_key = seed_input(operation)
         graph[seed_node]["inputs"][seed_key] = settings["seed"]
         if asset:
-            graph["1" if operation == "upscale" else "4"]["inputs"]["image"] = "__STUDIO_INPUT__"
+            graph[INPUT_NODES[operation]]["inputs"]["image"] = "__STUDIO_INPUT__"
         digest = hashlib.sha256(json.dumps(graph, sort_keys=True).encode()).hexdigest()
     else:
         graph, snapshot, digest = build(operation, settings, instruction)
@@ -81,13 +87,19 @@ def enqueue(database, payload):
     return job
 
 
-def claim(database):
+def claim(database, available=None):
     if current_settings(database).get("queue_paused"):
         return None
-    blocked = database.scalar(select(Job.id).where(Job.status.in_(["submitting", "running", "needs_attention"])).limit(1))
-    if blocked:
+    blocked = {identity or "default" for identity in database.scalars(select(Job.comfy_node).where(
+        Job.status.in_(["submitting", "running", "needs_attention"])))}
+    eligible = {identity: node["operations"] for identity, node in COMFYUI_NODES.items()
+                if identity not in blocked and (available is None or identity in available)}
+    if not eligible:
         return None
-    job = database.scalar(select(Job).where(Job.status == "queued").order_by(Job.priority.desc(), Job.created).with_for_update(skip_locked=True).limit(1))
+    operations = set().union(*eligible.values())
+    job = database.scalar(select(Job).where(Job.status == "queued", Job.operation.in_(operations))
+                          .order_by(Job.priority.desc(), Job.created).with_for_update(skip_locked=True).limit(1))
     if job:
+        job.comfy_node = next(identity for identity, operations in eligible.items() if job.operation in operations)
         job.status, job.progress, job.updated = "submitting", "Preparazione", now()
     return job

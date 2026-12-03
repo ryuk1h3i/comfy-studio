@@ -14,7 +14,9 @@ from sqlalchemy.exc import IntegrityError
 from starlette.concurrency import run_in_threadpool
 
 from . import auth, privacy
-from .config import COMFYUI_URL, COOKIE_SECURE, IMMICH_ML_URL, MAX_UPLOAD, PRODUCTION
+from .config import COMFYUI_NODES, COOKIE_SECURE, IMMICH_ML_URL, MAX_UPLOAD, PRODUCTION
+from . import ollama
+from .schemas import MediaType, PromptAssistInput
 from .db import Asset, AssetTag, Face, Job, JobTiming, Person, Prompt, PromptVersion, Settings, Tag, engine, initialize, now, session
 from .jobs import current_settings, enqueue
 from .schemas import JobInput, LoginInput, PinInput, PrivacyInput, PromptBulkInput, PromptInput
@@ -98,7 +100,9 @@ def set_session_cookies(response, value):
 
 @app.get("/api/session")
 def user(value=Depends(auth.session_authenticated)):
-    return {**value, "development": not PRODUCTION}
+    return {**value, "development": not PRODUCTION,
+            "img2video": any("img2video" in node["operations"] for node in COMFYUI_NODES.values()),
+            "prompt_assistant": ollama.configured()}
 
 
 @app.post("/api/logout")
@@ -153,8 +157,8 @@ def save_settings(payload: dict):
     with session() as database:
         value = validate_settings({**current_settings(database), **payload})
         for prompt_id in value.get("quick_slots", {}).values():
-            if prompt_id:
-                get(database, Prompt, prompt_id)
+            if prompt_id and get(database, Prompt, prompt_id).media_type != "image":
+                raise HTTPException(400, "Gli slot rapidi accettano solo prompt Foto")
         row = database.get(Settings, 1)
         if not row:
             row = Settings(id=1)
@@ -164,9 +168,9 @@ def save_settings(payload: dict):
 
 
 @app.get("/api/prompts", dependencies=[Depends(auth.authenticated)])
-def prompts(q: str = "", favorite: bool = False, offset: int = Query(0, ge=0), limit: int = Query(60, ge=1, le=100)):
+def prompts(q: str = "", favorite: bool = False, media_type: MediaType = "image", offset: int = Query(0, ge=0), limit: int = Query(60, ge=1, le=100)):
     with session() as database:
-        statement = select(Prompt).where(Prompt.archived.is_(False))
+        statement = select(Prompt).where(Prompt.archived.is_(False), Prompt.media_type == media_type)
         if q:
             statement = statement.where(or_(Prompt.title.icontains(q, autoescape=True), Prompt.text.icontains(q, autoescape=True), Prompt.category.icontains(q, autoescape=True)))
         if favorite:
@@ -205,6 +209,11 @@ def add_prompts_bulk(payload: PromptBulkInput):
         return {"items": result}
 
 
+@app.post("/api/prompts/assist", dependencies=[Depends(auth.authenticated)])
+async def assist_prompt(payload: PromptAssistInput):
+    return {"text": await ollama.improve(payload.text, payload.media_type)}
+
+
 @app.get("/api/prompts/{identity}", dependencies=[Depends(auth.authenticated)])
 def prompt_detail(identity: str):
     with session() as database:
@@ -222,7 +231,7 @@ def edit_prompt(identity: str, payload: PromptInput):
         if payload.version is not None and payload.version != row.version:
             raise HTTPException(409, "Prompt modificato: riaprilo prima di salvare")
         changed = row.text != payload.text or row.title != payload.title
-        for key, value in payload.model_dump(exclude={"version"}).items():
+        for key, value in payload.model_dump(exclude={"version", "media_type"}).items():
             setattr(row, key, value)
         if changed:
             row.version += 1
@@ -253,7 +262,8 @@ async def upload(file: UploadFile = File()):
 async def assets(kind: str = "original", q: str = "", semantic: bool = False, favorite: bool = False,
                  root_id: str | None = None, prompt_id: str | None = None, input_id: str | None = None,
                  tag_id: str | None = None, person_id: str | None = None, operation: str | None = None, job_id: str | None = None,
-                 deleted: bool = False, include_suggested: bool = False, offset: int = Query(0, ge=0), limit: int = Query(60, ge=1, le=100)):
+                 deleted: bool = False, include_suggested: bool = False, media_type: MediaType | None = None,
+                 offset: int = Query(0, ge=0), limit: int = Query(60, ge=1, le=100)):
     query_vector = None
     if semantic and q.strip():
         from .ml import predict
@@ -265,6 +275,8 @@ async def assets(kind: str = "original", q: str = "", semantic: bool = False, fa
         statement = select(Asset).where(Asset.deleted == deleted)
         if kind != "all":
             statement = statement.where(Asset.kind == kind)
+        if media_type:
+            statement = statement.where(Asset.media_type == media_type)
         if favorite:
             statement = statement.where(Asset.favorite.is_(True))
         if root_id:
@@ -307,7 +319,7 @@ def reanalyze_assets():
     if not IMMICH_ML_URL:
         raise HTTPException(503, "IMMICH_ML_URL non configurato")
     with session() as database:
-        result = database.execute(update(Asset).where(Asset.deleted.is_(False)).values(
+        result = database.execute(update(Asset).where(Asset.deleted.is_(False), Asset.media_type == "image").values(
             analysis="pending", analysis_attempts=0, analysis_after=0, analysis_error=""))
         return {"queued": result.rowcount}
 
@@ -342,7 +354,7 @@ def patch_asset(identity: str, payload: dict):
         for key in ("favorite", "deleted"):
             if key in payload:
                 setattr(asset, key, bool(payload[key]))
-        if payload.get("reanalyze"):
+        if payload.get("reanalyze") and asset.media_type == "image":
             asset.analysis, asset.analysis_attempts, asset.analysis_after = "pending", 0, 0
             asset.analysis_error = ""
         return asset_data(database, asset)
@@ -424,11 +436,16 @@ def retry_job(identity: str, payload: dict):
 async def recover_job(identity: str):
     from .worker import monitor
     with session() as database:
-        job = get(database, Job, identity)
+        job = database.scalar(select(Job).where(Job.id == identity).with_for_update())
+        if not job:
+            raise HTTPException(404, "Elemento non trovato")
         if job.status != "needs_attention" or not job.comfy_id:
             raise HTTPException(409, "Nessun invio confermato da recuperare")
+        node = COMFYUI_NODES.get(job.comfy_node or "default")
+        if not node:
+            raise HTTPException(409, "Il nodo assegnato non e configurato")
         job.status = "running"
-    async with httpx.AsyncClient(base_url=COMFYUI_URL, timeout=60) as client:
+    async with httpx.AsyncClient(base_url=node["url"], timeout=60) as client:
         await monitor(client, job)
     return {"ok": True}
 
@@ -445,11 +462,31 @@ async def events(request: Request, value=Depends(auth.authenticated)):
     return StreamingResponse(stream(), media_type="text/event-stream", headers={"X-Accel-Buffering": "no"})
 
 
+@app.get("/api/comfy/nodes", dependencies=[Depends(auth.authenticated)])
+async def comfy_node_statuses():
+    import asyncio
+    from .worker import node_state
+
+    with session() as database:
+        assigned = {identity or "default" for identity in database.scalars(select(Job.comfy_node).where(
+            Job.status.in_(["submitting", "running", "needs_attention"])))}
+
+    async def probe(identity, node):
+        async with httpx.AsyncClient(base_url=node["url"], timeout=8) as client:
+            state = await node_state(client)
+        if state == "idle" and identity in assigned:
+            state = "busy"
+        return {"id": identity, "state": state, "operations": sorted(node["operations"])}
+
+    return await asyncio.gather(*(probe(identity, node) for identity, node in COMFYUI_NODES.items()))
+
+
 @app.get("/api/diagnostics", dependencies=[Depends(auth.authenticated)])
 async def diagnostics():
-    result = {}
+    nodes = await comfy_node_statuses()
+    result = {"comfyui": {"ok": any(node["state"] != "offline" for node in nodes)}}
     async with httpx.AsyncClient(timeout=8) as client:
-        for name, url in (("comfyui", f"{COMFYUI_URL}/system_stats"), ("immich_ml", f"{IMMICH_ML_URL}/ping" if IMMICH_ML_URL else "")):
+        for name, url in (("immich_ml", f"{IMMICH_ML_URL}/ping" if IMMICH_ML_URL else ""),):
             try:
                 if not url:
                     raise ValueError("Endpoint non configurato")
@@ -473,13 +510,19 @@ async def diagnostic_inference():
 
 @app.get("/api/loras", dependencies=[Depends(auth.authenticated)])
 async def loras():
-    try:
-        async with httpx.AsyncClient(base_url=COMFYUI_URL, timeout=10) as client:
-            response = await client.get("/object_info/LoraLoaderModelOnly")
-            response.raise_for_status()
-            return response.json()["LoraLoaderModelOnly"]["input"]["required"]["lora_name"][0]
-    except Exception:
-        return []
+    import asyncio
+
+    async def catalog(node):
+        try:
+            async with httpx.AsyncClient(base_url=node["url"], timeout=5) as client:
+                response = await client.get("/object_info/LoraLoaderModelOnly")
+                response.raise_for_status()
+                return set(response.json()["LoraLoaderModelOnly"]["input"]["required"]["lora_name"][0])
+        except (httpx.HTTPError, ValueError, KeyError, TypeError, IndexError):
+            return set()
+
+    catalogs = await asyncio.gather(*(catalog(node) for node in COMFYUI_NODES.values() if {"create", "edit"} & node["operations"]))
+    return sorted(set.intersection(*catalogs)) if catalogs else []
 
 
 @app.get("/api/tags", dependencies=[Depends(auth.authenticated)])
@@ -504,7 +547,7 @@ def save_tag(payload: dict):
         if "automatic" in payload:
             row.automatic = bool(payload["automatic"])
         row.embedding, row.model = None, ""
-        for asset in database.scalars(select(Asset).where(Asset.deleted.is_(False))):
+        for asset in database.scalars(select(Asset).where(Asset.deleted.is_(False), Asset.media_type == "image")):
             asset.analysis, asset.analysis_after, asset.analysis_attempts = "pending", 0, 0
         database.flush()
         return {"id": row.id, "name": row.name}

@@ -54,6 +54,7 @@ class PrivacyUnlock(Base):
 
 class Prompt(Base):
     __tablename__ = "prompts"
+    media_type: Mapped[str] = mapped_column(String(8), default="image", server_default="image")
     id: Mapped[str] = mapped_column(String(32), primary_key=True, default=identifier)
     title: Mapped[str] = mapped_column(String(160))
     text: Mapped[str] = mapped_column(Text)
@@ -94,6 +95,7 @@ class Job(Base):
     workflow: Mapped[dict] = mapped_column(JSON)
     workflow_hash: Mapped[str] = mapped_column(String(64))
     comfy_id: Mapped[str | None] = mapped_column(String(80), nullable=True)
+    comfy_node: Mapped[str | None] = mapped_column(String(64), nullable=True)
     progress: Mapped[str] = mapped_column(Text, default="In attesa")
     error: Mapped[str] = mapped_column(Text, default="")
     created: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now, index=True)
@@ -109,6 +111,8 @@ class JobTiming(Base):
 
 class Asset(Base):
     __tablename__ = "assets"
+    media_type: Mapped[str] = mapped_column(String(8), default="image", server_default="image")
+    duration_seconds: Mapped[float | None] = mapped_column(Float, nullable=True)
     id: Mapped[str] = mapped_column(String(32), primary_key=True, default=identifier)
     kind: Mapped[str] = mapped_column(String(16), index=True)
     name: Mapped[str] = mapped_column(String(200))

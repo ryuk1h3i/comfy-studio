@@ -1,7 +1,7 @@
 import argparse
 import asyncio
 import copy
-from contextlib import suppress
+from contextlib import AsyncExitStack, suppress
 import fcntl
 import hashlib
 import json
@@ -13,12 +13,14 @@ import httpx
 from websockets.asyncio.client import connect
 from sqlalchemy import select, text
 
-from .config import COMFYUI_URL, DATA, JOB_TIMEOUT
+from .config import COMFYUI_NODES, DATA, JOB_TIMEOUT
 from .db import Asset, Job, JobTiming, engine, initialize, now, session
 from .jobs import claim
-from .storage import location, store
+from .storage import MAX_VIDEO_BYTES, location, store, store_video
+from .workflows import INPUT_NODES, OUTPUT_NODES
 
 LOGGER = logging.getLogger("studio.worker")
+UPLOAD_BACKOFF = 15
 
 
 def update(job_id, **values):
@@ -33,15 +35,21 @@ def update(job_id, **values):
                 timing.finished = job.updated
 
 
-async def recover(client):
+async def recover(clients):
     with session() as database:
         pending = list(database.scalars(select(Job).where(Job.status.in_(["submitting", "running", "needs_attention"]))))
     for job in pending:
-        if job.comfy_id:
-            await monitor(client, job)
+        if job.comfy_id and (job.comfy_node or "default") in clients:
+            if job.status == "needs_attention":
+                with session() as database:
+                    row = database.scalar(select(Job).where(Job.id == job.id).with_for_update())
+                    if row.status != "needs_attention":
+                        continue
+                    row.status = "running"
+            yield job
         else:
-            update(job.id, status="needs_attention", progress="Invio incerto",
-                   error="Verifica coda e history ComfyUI. Nessuna risottomissione automatica.")
+            update(job.id, status="needs_attention", progress="Verifica necessaria",
+                   error="Controlla il nodo ComfyUI assegnato. Nessuna risottomissione automatica.")
 
 
 async def execute(client, job):
@@ -58,8 +66,11 @@ async def execute(client, job):
                                          data={"type": "input", "overwrite": "false"})
             uploaded.raise_for_status()
             item = uploaded.json()
-            graph["1" if job.operation == "upscale" else "4"]["inputs"]["image"] = "/".join(filter(None, [item.get("subfolder"), item["name"]]))
+            graph[INPUT_NODES[job.operation]]["inputs"]["image"] = "/".join(filter(None, [item.get("subfolder"), item["name"]]))
     except Exception as error:
+        if isinstance(error, httpx.TransportError) or (isinstance(error, httpx.HTTPStatusError) and error.response.status_code >= 500):
+            update(job.id, status="queued", comfy_node=None, progress="Upload non disponibile, in attesa di un nodo", error="")
+            return True
         update(job.id, status="failed", error=f"Upload fallito: {type(error).__name__}")
         return
     update(job.id, workflow=graph, workflow_hash=hashlib.sha256(json.dumps(graph, sort_keys=True).encode()).hexdigest(), progress="Invio a ComfyUI")
@@ -91,7 +102,7 @@ def progress_event(job_id, comfy_id, message):
 
 
 async def watch_progress(job):
-    parts = urlsplit(COMFYUI_URL)
+    parts = urlsplit(COMFYUI_NODES[job.comfy_node or "default"]["url"])
     query = urlencode([*parse_qsl(parts.query), ("clientId", job.id)])
     address = urlunsplit(("wss" if parts.scheme == "https" else "ws", parts.netloc, parts.path.rstrip("/") + "/ws", query, ""))
     while True:
@@ -118,6 +129,29 @@ async def monitor(client, job):
             await listener
 
 
+def output_files(history, operation):
+    output = history.get("outputs", {}).get(OUTPUT_NODES[operation], {})
+    if operation != "img2video":
+        return output.get("images", [])
+    for key in ("video", "videos", "gifs", "images"):
+        files = [item for item in output.get(key, []) if isinstance(item, dict)
+                 and str(item.get("filename", "")).lower().endswith(".mp4")]
+        if files:
+            return files
+    return []
+
+
+async def video_download(client, params):
+    data = bytearray()
+    async with client.stream("GET", "/view", params=params) as response:
+        response.raise_for_status()
+        async for chunk in response.aiter_bytes(65536):
+            if len(data) + len(chunk) > MAX_VIDEO_BYTES:
+                raise ValueError("Video troppo grande")
+            data.extend(chunk)
+    return data
+
+
 async def monitor_history(client, job):
     deadline = time.monotonic() + JOB_TIMEOUT
     try:
@@ -135,20 +169,26 @@ async def monitor_history(client, job):
                     update(job.id, status="failed", error=message[:2000] or "Errore ComfyUI")
                     return
                 if status.get("completed"):
-                    images = history.get("outputs", {}).get("9" if job.operation == "upscale" else "19", {}).get("images", [])
-                    if not images:
-                        update(job.id, status="failed", error="Il workflow non ha restituito immagini")
+                    is_video = job.operation == "img2video"
+                    outputs = output_files(history, job.operation)
+                    if not outputs:
+                        update(job.id, status="failed", error="Il workflow non ha restituito un MP4" if is_video else "Il workflow non ha restituito immagini")
                         return
                     update(job.id, progress="Salvataggio risultati")
-                    for index, image in enumerate(images):
+                    for index, output in enumerate(outputs):
                         output_key = f"{job.id}:{index}"
                         with session() as database:
                             if database.scalar(select(Asset.id).where(Asset.output_key == output_key)):
                                 continue
-                        result = await client.get("/view", params={key: image[key] for key in ("filename", "subfolder", "type") if key in image})
-                        result.raise_for_status()
-                        with session() as database:
-                            store(database, result.content, image["filename"], "edit", job, output_key)
+                        params = {key: output[key] for key in ("filename", "subfolder", "type") if key in output}
+                        if is_video:
+                            data = await video_download(client, params)
+                            await asyncio.to_thread(save_video, data, output["filename"], job, output_key)
+                        else:
+                            result = await client.get("/view", params=params)
+                            result.raise_for_status()
+                            with session() as database:
+                                store(database, result.content, output["filename"], "edit", job, output_key)
                     update(job.id, status="succeeded", progress="Completato", error="")
                     return
             await asyncio.sleep(2)
@@ -158,16 +198,58 @@ async def monitor_history(client, job):
         update(job.id, status="needs_attention", error=f"Recupero necessario: {type(error).__name__}. La generazione non verra ripetuta automaticamente.")
 
 
+def save_video(data, filename, job, output_key):
+    with session() as database:
+        store_video(database, data, filename, job, output_key)
+
+
+async def node_state(client):
+    try:
+        response = await client.get("/queue", timeout=3)
+        response.raise_for_status()
+        payload = response.json()
+        if not all(isinstance(payload[key], list) for key in ("queue_running", "queue_pending")):
+            return "offline"
+        return "busy" if payload["queue_running"] or payload["queue_pending"] else "idle"
+    except (httpx.HTTPError, ValueError, KeyError, TypeError):
+        return "offline"
+
+
+async def run_assigned(client, job, handler):
+    try:
+        return await handler(client, job)
+    except Exception:
+        LOGGER.exception("Errore nel job %s", job.id)
+        update(job.id, status="needs_attention", error="Verifica lo stato del job sul nodo assegnato.")
+
+
 async def generation_loop():
-    async with httpx.AsyncClient(base_url=COMFYUI_URL, timeout=60) as client:
-        await recover(client)
+    async with AsyncExitStack() as stack:
+        clients = {identity: await stack.enter_async_context(httpx.AsyncClient(base_url=node["url"], timeout=60))
+                   for identity, node in COMFYUI_NODES.items()}
+        tasks = {}
+        cooldown = {}
+        async for job in recover(clients):
+            identity = job.comfy_node or "default"
+            tasks.setdefault(identity, []).append(asyncio.create_task(run_assigned(clients[identity], job, monitor)))
         while True:
-            with session() as database:
-                job = claim(database)
-            if job:
-                await execute(client, job)
-            else:
-                await asyncio.sleep(2)
+            for identity, active in list(tasks.items()):
+                if all(task.done() for task in active):
+                    del tasks[identity]
+                    if any(task.result() for task in active):
+                        cooldown[identity] = time.monotonic() + UPLOAD_BACKOFF
+            candidates = [identity for identity in clients if identity not in tasks and cooldown.get(identity, 0) <= time.monotonic()]
+            states = await asyncio.gather(*(node_state(clients[identity]) for identity in candidates))
+            available = {identity for identity, state in zip(candidates, states) if state == "idle"}
+            while available:
+                with session() as database:
+                    job = claim(database, available)
+                if not job:
+                    break
+                identity = job.comfy_node
+                available.remove(identity)
+                tasks[identity] = [asyncio.create_task(run_assigned(clients[identity], job, execute))]
+            await asyncio.sleep(2)
 
 
 def main():

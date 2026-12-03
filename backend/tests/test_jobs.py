@@ -1,7 +1,7 @@
 import uuid
 from app.config import DEFAULTS
-from app.db import Asset, Job, initialize, session
-from app.jobs import enqueue
+from app.db import Asset, Job, Prompt, initialize, session
+from app.jobs import claim, enqueue
 from app.schemas import JobInput
 
 
@@ -20,3 +20,45 @@ def test_repeat_zero_loras_and_variation_lineage():
         variation = enqueue(database, JobInput(token=uuid.uuid4().hex, input_id=output.id, action="vary", instruction="Night"))
         assert variation.instruction == "Night" and variation.input_id == output.id
         assert variation.root_id is None and variation.operation == "edit"
+
+
+def test_claim_uses_next_idle_comfy_node(monkeypatch):
+    monkeypatch.setattr("app.jobs.COMFYUI_NODES", {
+        "fast": {"operations": {"create"}}, "backup": {"operations": {"create"}},
+    })
+    initialize()
+    with session() as database:
+        first = enqueue(database, JobInput(token=uuid.uuid4().hex, instruction="First"))
+        second = enqueue(database, JobInput(token=uuid.uuid4().hex, instruction="Second"))
+        first.priority = 10
+        second.priority = 9
+        assert claim(database, {"fast", "backup"}).comfy_node == "fast"
+        assert claim(database, {"fast", "backup"}).id == second.id
+        assert second.comfy_node == "backup"
+        assert claim(database, {"fast", "backup"}) is None
+        first.status = "needs_attention"
+        second.status = "succeeded"
+        third = enqueue(database, JobInput(token=uuid.uuid4().hex, instruction="Third"))
+        third.priority = 9
+        assert claim(database, {"fast"}) is None
+        assert claim(database, {"fast", "backup"}).id == third.id
+
+
+def test_video_job_loads_wan_workflow_and_uses_compatible_node(monkeypatch):
+    monkeypatch.setattr("app.jobs.COMFYUI_NODES", {"flux": {"operations": {"edit"}}, "wan": {"operations": {"img2video"}}})
+    initialize()
+    with session() as database:
+        source = Asset(kind="original", name="photo.png", checksum="video-source", width=480, height=640, mime="image/png", extension="png")
+        preset = Prompt(title="Video", text="Slow camera pan", media_type="video")
+        database.add_all([source, preset])
+        database.flush()
+        job = enqueue(database, JobInput(token=uuid.uuid4().hex, operation="img2video", input_id=source.id, prompt_id=preset.id, settings={"seed": 74}))
+        assert job.root_id == source.id
+        assert job.workflow["97"]["inputs"]["image"] == "__STUDIO_INPUT__"
+        assert job.workflow["129:93"]["inputs"]["text"] == preset.text
+        assert job.workflow["129:86"]["inputs"]["noise_seed"] == 74
+        assert job.workflow["108"]["inputs"]["format.codec"] == "h264"
+        photo = claim(database, {"flux"})
+        assert photo is None or photo.operation == "edit"
+        assert job.status == "queued"
+        assert claim(database, {"wan"}).comfy_node == "wan"

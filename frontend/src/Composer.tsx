@@ -16,7 +16,8 @@ export function Composer({ operation, asset, prompt, inputIds, onQueued, action 
   const [batchIds] = useState(inputIds)
   const submitted = useRef(new Set<string>())
   const [queuedCount, setQueuedCount] = useState(0)
-  const presets = useQuery({ queryKey: ['prompts', 'composer'], queryFn: () => api<Page<Preset>>('/prompts?limit=100') })
+  const mediaType = operation === 'img2video' ? 'video' : 'image'
+  const presets = useQuery({ queryKey: ['prompts', 'composer', mediaType], queryFn: () => api<Page<Preset>>(`/prompts?limit=100&media_type=${mediaType}`) })
   const settings = useQuery({ queryKey: ['settings'], queryFn: () => api<Settings>('/settings') })
   const choices = presets.data?.items || []
   const available = prompt && !choices.some(item => item.id === prompt.id) ? [prompt, ...choices] : choices
@@ -25,16 +26,16 @@ export function Composer({ operation, asset, prompt, inputIds, onQueued, action 
     if (!initialized.current && settings.data) {
       initialized.current = true
       const defaultPrompt = settings.data.quick_slots[settings.data.active_slot]
-      if (!prompt && action === 'normal') setSelected(defaultPrompt ? [defaultPrompt] : [])
+      if (!prompt && action === 'normal' && mediaType === 'image') setSelected(defaultPrompt ? [defaultPrompt] : [])
     }
-  }, [settings.data, prompt, action])
+  }, [settings.data, prompt, action, mediaType])
   const cache = useQueryClient()
   const notice = useContext(Notice)
   const multiplePrompts = operation === 'edit' && action === 'normal'
   const promptIds = action === 'normal' && operation !== 'upscale' && selected.length ? selected : [null]
   const jobCount = (batchIds?.length ?? 1) * promptIds.length
   function selectPrompts(identities: string[]) { initialized.current = true; setSelected(identities) }
-  const title = action === 'repeat' ? 'Rigenera' : action === 'vary' ? 'Variazione' : operation === 'upscale' ? 'Upscale' : operation === 'edit' ? 'Modifica immagine' : 'Crea immagine'
+  const title = action === 'repeat' ? 'Rigenera' : action === 'vary' ? 'Variazione' : operation === 'img2video' ? 'Genera video' : operation === 'upscale' ? 'Upscale' : operation === 'edit' ? 'Modifica immagine' : 'Crea immagine'
   async function submit() {
     if (busy) return
     setBusy(true); setError('')

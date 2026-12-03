@@ -4,6 +4,67 @@ from fastapi.testclient import TestClient
 from PIL import Image
 from app.config import ADMIN_PASSWORD
 from app.main import app
+from app import ollama
+from app.db import Asset, session
+from app.storage import atomic_write, location
+
+
+def test_prompt_assistant_returns_draft_without_saving(monkeypatch):
+    import json
+    import httpx
+
+    original_client = httpx.AsyncClient
+    marker = uuid.uuid4().hex
+
+    def handler(request):
+        assert request.url.path == "/api/chat"
+        payload = json.loads(request.content)
+        assert payload["model"] == "test-model" and payload["stream"] is False
+        assert payload["messages"][1] == {"role": "user", "content": marker}
+        assert "video da immagine" in payload["messages"][0]["content"]
+        return httpx.Response(200, json={"message": {"content": f" {marker} migliorato "}})
+
+    monkeypatch.setattr(ollama, "OLLAMA_URL", "http://remote-ollama:11434")
+    monkeypatch.setattr(ollama, "OLLAMA_MODEL", "test-model")
+    monkeypatch.setattr(ollama.httpx, "AsyncClient", lambda **kwargs: original_client(**kwargs, transport=httpx.MockTransport(handler)))
+    payload = {"text": marker, "media_type": "video"}
+    with TestClient(app) as client:
+        assert client.post("/api/prompts/assist", json=payload).status_code == 401
+        login = client.post("/api/login", json={"password": ADMIN_PASSWORD})
+        assert client.post("/api/prompts/assist", json=payload).status_code == 403
+        client.headers["x-csrf-token"] = login.json()["csrf"]
+        assert client.get("/api/session").json()["prompt_assistant"] is True
+        assert client.post("/api/prompts/assist", json=payload).json() == {"text": f"{marker} migliorato"}
+        assert client.get("/api/prompts", params={"media_type": "video", "q": marker}).json()["items"] == []
+
+
+def test_prompt_library_keeps_photo_and_video_separate():
+    marker = uuid.uuid4().hex
+    with TestClient(app) as client:
+        login = client.post("/api/login", json={"password": ADMIN_PASSWORD})
+        client.headers["x-csrf-token"] = login.json()["csrf"]
+        photo = client.post("/api/prompts", json={"title": marker, "text": "Still"}).json()
+        video = client.post("/api/prompts", json={"title": marker, "text": "Motion", "media_type": "video"}).json()
+        assert [row["id"] for row in client.get("/api/prompts", params={"q": marker}).json()["items"]] == [photo["id"]]
+        assert [row["id"] for row in client.get("/api/prompts", params={"q": marker, "media_type": "video"}).json()["items"]] == [video["id"]]
+
+
+def test_video_player_range_requires_session():
+    with TestClient(app) as client:
+        with session() as database:
+            video = Asset(kind="edit", media_type="video", name="clip.mp4", checksum="range-test", width=48, height=64,
+                          mime="video/mp4", extension="mp4", analysis="skipped")
+            database.add(video)
+            database.flush()
+            atomic_write(location(video), b"0123456789")
+            path = f"/api/assets/{video.id}/file/original"
+        headers = {"Range": "bytes=2-5"}
+        assert client.get(path, headers=headers).status_code == 401
+        client.post("/api/login", json={"password": ADMIN_PASSWORD})
+        partial = client.get(path, headers=headers)
+        assert partial.status_code == 206 and partial.content == b"2345"
+        assert partial.headers["content-type"] == "video/mp4"
+        assert partial.headers["content-range"] == "bytes 2-5/10"
 
 
 def test_prompt_search_matches_partial_words_in_title_text_and_category():
