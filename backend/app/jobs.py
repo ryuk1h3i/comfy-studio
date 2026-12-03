@@ -3,6 +3,7 @@ from sqlalchemy import select
 from fastapi import HTTPException
 
 from .config import COMFYUI_NODES, DEFAULTS
+from .connections import current_nodes
 from .db import Asset, Job, Prompt, Settings, now
 from .workflows import INPUT_NODES, build, new_seed, seed_input, validate_settings
 
@@ -57,7 +58,7 @@ def enqueue(database, payload):
             instruction = "\n\n".join(part for part in (preset.text, instruction) if part)
     if asset and (asset.deleted or asset.media_type != "image"):
         raise HTTPException(400, "Seleziona un'immagine disponibile")
-    if operation == "img2video" and not any(operation in node["operations"] for node in COMFYUI_NODES.values()):
+    if operation == "img2video" and not any(operation in node["operations"] for node in current_nodes(database, COMFYUI_NODES).values()):
         raise HTTPException(503, "Nessun nodo ComfyUI configurato per generare video")
     if operation != "create" and not asset:
         raise HTTPException(400, "Seleziona un'immagine")
@@ -90,10 +91,15 @@ def enqueue(database, payload):
 def claim(database, available=None):
     if current_settings(database).get("queue_paused"):
         return None
-    blocked = {identity or "default" for identity in database.scalars(select(Job.comfy_node).where(
-        Job.status.in_(["submitting", "running", "needs_attention"])))}
-    eligible = {identity: node["operations"] for identity, node in COMFYUI_NODES.items()
-                if identity not in blocked and (available is None or identity in available)}
+    active = database.execute(select(Job.comfy_node, Job.comfy_url).where(
+        Job.status.in_(["submitting", "running", "needs_attention"]))).all()
+    blocked = {identity or "default" for identity, _ in active}
+    blocked_urls = {url for _, url in active if url}
+    nodes = current_nodes(database, COMFYUI_NODES)
+    eligible = {identity: node["operations"] for identity, node in nodes.items()
+                if identity not in blocked and node.get("url") not in blocked_urls
+                and (available is None or identity in available)
+                and (not isinstance(available, dict) or node.get("url") == available[identity])}
     if not eligible:
         return None
     operations = set().union(*eligible.values())
@@ -101,5 +107,6 @@ def claim(database, available=None):
                           .order_by(Job.priority.desc(), Job.created).with_for_update(skip_locked=True).limit(1))
     if job:
         job.comfy_node = next(identity for identity, operations in eligible.items() if job.operation in operations)
+        job.comfy_url = nodes[job.comfy_node].get("url")
         job.status, job.progress, job.updated = "submitting", "Preparazione", now()
     return job

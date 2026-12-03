@@ -1,7 +1,7 @@
 import argparse
 import asyncio
 import copy
-from contextlib import AsyncExitStack, suppress
+from contextlib import suppress
 import fcntl
 import hashlib
 import json
@@ -13,7 +13,8 @@ import httpx
 from websockets.asyncio.client import connect
 from sqlalchemy import select, text
 
-from .config import COMFYUI_NODES, DATA, JOB_TIMEOUT
+from .config import DATA, JOB_TIMEOUT
+from .connections import current_nodes
 from .db import Asset, Job, JobTiming, engine, initialize, now, session
 from .jobs import claim
 from .storage import MAX_VIDEO_BYTES, location, store, store_video
@@ -35,18 +36,20 @@ def update(job_id, **values):
                 timing.finished = job.updated
 
 
-async def recover(clients):
+async def recover():
     with session() as database:
         pending = list(database.scalars(select(Job).where(Job.status.in_(["submitting", "running", "needs_attention"]))))
+        nodes = current_nodes(database)
     for job in pending:
-        if job.comfy_id and (job.comfy_node or "default") in clients:
+        url = job.comfy_url or nodes.get(job.comfy_node or "default", {}).get("url")
+        if job.comfy_id and url:
             if job.status == "needs_attention":
                 with session() as database:
                     row = database.scalar(select(Job).where(Job.id == job.id).with_for_update())
                     if row.status != "needs_attention":
                         continue
                     row.status = "running"
-            yield job
+            yield job, url
         else:
             update(job.id, status="needs_attention", progress="Verifica necessaria",
                    error="Controlla il nodo ComfyUI assegnato. Nessuna risottomissione automatica.")
@@ -69,7 +72,7 @@ async def execute(client, job):
             graph[INPUT_NODES[job.operation]]["inputs"]["image"] = "/".join(filter(None, [item.get("subfolder"), item["name"]]))
     except Exception as error:
         if isinstance(error, httpx.TransportError) or (isinstance(error, httpx.HTTPStatusError) and error.response.status_code >= 500):
-            update(job.id, status="queued", comfy_node=None, progress="Upload non disponibile, in attesa di un nodo", error="")
+            update(job.id, status="queued", comfy_node=None, comfy_url=None, progress="Upload non disponibile, in attesa di un nodo", error="")
             return True
         update(job.id, status="failed", error=f"Upload fallito: {type(error).__name__}")
         return
@@ -101,8 +104,8 @@ def progress_event(job_id, comfy_id, message):
         update(job_id, progress="Elaborazione nodo " + str(data["node"]))
 
 
-async def watch_progress(job):
-    parts = urlsplit(COMFYUI_NODES[job.comfy_node or "default"]["url"])
+async def watch_progress(job, url):
+    parts = urlsplit(url)
     query = urlencode([*parse_qsl(parts.query), ("clientId", job.id)])
     address = urlunsplit(("wss" if parts.scheme == "https" else "ws", parts.netloc, parts.path.rstrip("/") + "/ws", query, ""))
     while True:
@@ -120,7 +123,7 @@ async def watch_progress(job):
 
 
 async def monitor(client, job):
-    listener = asyncio.create_task(watch_progress(job))
+    listener = asyncio.create_task(watch_progress(job, str(client.base_url)))
     try:
         await monitor_history(client, job)
     finally:
@@ -215,41 +218,55 @@ async def node_state(client):
         return "offline"
 
 
-async def run_assigned(client, job, handler):
+async def run_assigned(url, job, handler):
     try:
-        return await handler(client, job)
+        async with httpx.AsyncClient(base_url=url, timeout=60, trust_env=False) as client:
+            return await handler(client, job)
     except Exception:
         LOGGER.exception("Errore nel job %s", job.id)
         update(job.id, status="needs_attention", error="Verifica lo stato del job sul nodo assegnato.")
 
 
+async def probe_node(url):
+    async with httpx.AsyncClient(base_url=url, timeout=8, trust_env=False) as client:
+        return await node_state(client)
+
+
 async def generation_loop():
-    async with AsyncExitStack() as stack:
-        clients = {identity: await stack.enter_async_context(httpx.AsyncClient(base_url=node["url"], timeout=60))
-                   for identity, node in COMFYUI_NODES.items()}
-        tasks = {}
-        cooldown = {}
-        async for job in recover(clients):
-            identity = job.comfy_node or "default"
-            tasks.setdefault(identity, []).append(asyncio.create_task(run_assigned(clients[identity], job, monitor)))
+    tasks = {}
+    cooldown = {}
+    try:
+        async for job, url in recover():
+            tasks[asyncio.create_task(run_assigned(url, job, monitor))] = (job.comfy_node or "default", url)
         while True:
-            for identity, active in list(tasks.items()):
-                if all(task.done() for task in active):
-                    del tasks[identity]
-                    if any(task.result() for task in active):
-                        cooldown[identity] = time.monotonic() + UPLOAD_BACKOFF
-            candidates = [identity for identity in clients if identity not in tasks and cooldown.get(identity, 0) <= time.monotonic()]
-            states = await asyncio.gather(*(node_state(clients[identity]) for identity in candidates))
-            available = {identity for identity, state in zip(candidates, states) if state == "idle"}
+            now_seconds = time.monotonic()
+            cooldown = {url: expires for url, expires in cooldown.items() if expires > now_seconds}
+            for task, (_, url) in list(tasks.items()):
+                if task.done():
+                    del tasks[task]
+                    if task.result():
+                        cooldown[url] = now_seconds + UPLOAD_BACKOFF
+            with session() as database:
+                nodes = current_nodes(database)
+            occupied_ids = {identity for identity, _ in tasks.values()}
+            occupied_urls = {url for _, url in tasks.values()}
+            candidates = [(identity, node["url"]) for identity, node in nodes.items()
+                          if identity not in occupied_ids and node["url"] not in occupied_urls and node["url"] not in cooldown]
+            states = await asyncio.gather(*(probe_node(url) for _, url in candidates))
+            available = {identity: url for (identity, url), state in zip(candidates, states) if state == "idle"}
             while available:
                 with session() as database:
                     job = claim(database, available)
                 if not job:
                     break
                 identity = job.comfy_node
-                available.remove(identity)
-                tasks[identity] = [asyncio.create_task(run_assigned(clients[identity], job, execute))]
+                url = available.pop(identity)
+                tasks[asyncio.create_task(run_assigned(url, job, execute))] = (identity, url)
             await asyncio.sleep(2)
+    finally:
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
 
 
 def main():

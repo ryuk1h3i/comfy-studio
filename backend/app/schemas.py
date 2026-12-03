@@ -2,6 +2,31 @@ from typing import Literal
 from pydantic import BaseModel, Field
 
 MediaType = Literal["image", "video"]
+ComfyOperation = Literal["create", "edit", "upscale", "img2video"]
+
+
+class ComfyNodeInput(BaseModel):
+    id: str = Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$")
+    url: str = Field(min_length=1, max_length=2048)
+    operations: list[ComfyOperation] = Field(min_length=1, max_length=4)
+
+
+class OllamaConnectionInput(BaseModel):
+    id: str = Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$")
+    url: str = Field(min_length=1, max_length=2048)
+    model: str = Field(min_length=1, max_length=255)
+
+
+class ConnectionsInput(BaseModel):
+    password: str = Field(min_length=1, max_length=1024)
+    comfy_nodes: list[ComfyNodeInput] = Field(min_length=1, max_length=32)
+    ollama_hosts: list[OllamaConnectionInput] = Field(max_length=32)
+    active_ollama: str | None = Field(default=None, max_length=64)
+
+
+class OllamaModelsInput(BaseModel):
+    password: str = Field(min_length=1, max_length=1024)
+    url: str = Field(min_length=1, max_length=2048)
 
 class LoginInput(BaseModel):
     password: str = Field(max_length=1024)

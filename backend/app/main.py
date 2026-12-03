@@ -14,9 +14,10 @@ from sqlalchemy.exc import IntegrityError
 from starlette.concurrency import run_in_threadpool
 
 from . import auth, privacy
-from .config import COMFYUI_NODES, COOKIE_SECURE, IMMICH_ML_URL, MAX_UPLOAD, PRODUCTION
+from .config import COOKIE_SECURE, IMMICH_ML_URL, MAX_UPLOAD, PRODUCTION, endpoint_url, parse_comfy_nodes
+from .connections import CONNECTIONS_ID, current_nodes, node_list, ollama_profiles
 from . import ollama
-from .schemas import MediaType, PromptAssistInput
+from .schemas import ConnectionsInput, MediaType, OllamaModelsInput, PromptAssistInput
 from .db import Asset, AssetTag, Face, Job, JobTiming, Person, Prompt, PromptVersion, Settings, Tag, engine, initialize, now, session
 from .jobs import current_settings, enqueue
 from .schemas import JobInput, LoginInput, PinInput, PrivacyInput, PromptBulkInput, PromptInput
@@ -36,7 +37,7 @@ def get(database, model, identity):
 
 
 def job_data(job):
-    return {key: value for key, value in serialize(job).items() if key not in {"workflow", "token"}}
+    return {key: value for key, value in serialize(job).items() if key not in {"workflow", "token", "comfy_url"}}
 
 
 def asset_data(database, asset):
@@ -100,8 +101,10 @@ def set_session_cookies(response, value):
 
 @app.get("/api/session")
 def user(value=Depends(auth.session_authenticated)):
+    with session() as database:
+        img2video = any("img2video" in node["operations"] for node in current_nodes(database).values())
     return {**value, "development": not PRODUCTION,
-            "img2video": any("img2video" in node["operations"] for node in COMFYUI_NODES.values()),
+            "img2video": img2video,
             "prompt_assistant": ollama.configured()}
 
 
@@ -150,6 +153,50 @@ def privacy_heartbeat(value=Depends(auth.session_authenticated)):
 def settings():
     with session() as database:
         return current_settings(database)
+
+
+@app.get("/api/settings/connections", dependencies=[Depends(auth.authenticated)])
+def get_connections():
+    with session() as database:
+        hosts, active = ollama_profiles(database)
+        return {"comfy_nodes": node_list(current_nodes(database)), "ollama_hosts": hosts, "active_ollama": active}
+
+
+@app.put("/api/settings/connections", dependencies=[Depends(auth.authenticated)])
+def save_connections(payload: ConnectionsInput, request: Request):
+    auth.confirm_password(request, payload.password)
+    nodes = parse_comfy_nodes([node.model_dump() for node in payload.comfy_nodes])
+    hosts = [{"id": host.id, "url": endpoint_url(host.url), "model": host.model.strip()} for host in payload.ollama_hosts]
+    identities = {host["id"] for host in hosts}
+    if len(identities) != len(hosts) or any(not host["model"] for host in hosts):
+        raise HTTPException(400, "Usa nomi distinti e scegli un modello per ogni host Ollama")
+    if payload.active_ollama is not None and payload.active_ollama not in identities:
+        raise HTTPException(400, "L'host Ollama attivo non esiste")
+    value = {"comfy_nodes": node_list(nodes), "ollama_hosts": hosts, "active_ollama": payload.active_ollama}
+    try:
+        with session() as database:
+            row = database.get(Settings, CONNECTIONS_ID, with_for_update=True)
+            previous = current_nodes(database)
+            active = database.execute(select(Job.comfy_node, Job.comfy_url).where(
+                Job.status.in_(["submitting", "running", "needs_attention"]))).all()
+            for identity, pinned_url in active:
+                identity = identity or "default"
+                old_url = pinned_url or previous.get(identity, {}).get("url")
+                if old_url and old_url != nodes.get(identity, {}).get("url"):
+                    raise HTTPException(409, f"Il nodo {identity} ha lavori attivi o da verificare")
+            if row is None:
+                database.add(Settings(id=CONNECTIONS_ID, value=value))
+            else:
+                row.value = value
+    except IntegrityError:
+        raise HTTPException(409, "Le connessioni sono cambiate: ricarica e riprova") from None
+    return value
+
+
+@app.post("/api/settings/ollama/models", dependencies=[Depends(auth.authenticated)])
+async def ollama_models(payload: OllamaModelsInput, request: Request):
+    await run_in_threadpool(auth.confirm_password, request, payload.password)
+    return {"models": await ollama.models(endpoint_url(payload.url))}
 
 
 @app.put("/api/settings", dependencies=[Depends(auth.authenticated)])
@@ -441,11 +488,11 @@ async def recover_job(identity: str):
             raise HTTPException(404, "Elemento non trovato")
         if job.status != "needs_attention" or not job.comfy_id:
             raise HTTPException(409, "Nessun invio confermato da recuperare")
-        node = COMFYUI_NODES.get(job.comfy_node or "default")
-        if not node:
+        url = job.comfy_url or current_nodes(database).get(job.comfy_node or "default", {}).get("url")
+        if not url:
             raise HTTPException(409, "Il nodo assegnato non e configurato")
         job.status = "running"
-    async with httpx.AsyncClient(base_url=node["url"], timeout=60) as client:
+    async with httpx.AsyncClient(base_url=url, timeout=60, trust_env=False) as client:
         await monitor(client, job)
     return {"ok": True}
 
@@ -465,20 +512,20 @@ async def events(request: Request, value=Depends(auth.authenticated)):
 @app.get("/api/comfy/nodes", dependencies=[Depends(auth.authenticated)])
 async def comfy_node_statuses():
     import asyncio
-    from .worker import node_state
+    from .worker import probe_node
 
     with session() as database:
+        nodes = current_nodes(database)
         assigned = {identity or "default" for identity in database.scalars(select(Job.comfy_node).where(
             Job.status.in_(["submitting", "running", "needs_attention"])))}
 
     async def probe(identity, node):
-        async with httpx.AsyncClient(base_url=node["url"], timeout=8) as client:
-            state = await node_state(client)
+        state = await probe_node(node["url"])
         if state == "idle" and identity in assigned:
             state = "busy"
         return {"id": identity, "state": state, "operations": sorted(node["operations"])}
 
-    return await asyncio.gather(*(probe(identity, node) for identity, node in COMFYUI_NODES.items()))
+    return await asyncio.gather(*(probe(identity, node) for identity, node in nodes.items()))
 
 
 @app.get("/api/diagnostics", dependencies=[Depends(auth.authenticated)])
@@ -512,16 +559,19 @@ async def diagnostic_inference():
 async def loras():
     import asyncio
 
+    with session() as database:
+        nodes = current_nodes(database)
+
     async def catalog(node):
         try:
-            async with httpx.AsyncClient(base_url=node["url"], timeout=5) as client:
+            async with httpx.AsyncClient(base_url=node["url"], timeout=5, trust_env=False) as client:
                 response = await client.get("/object_info/LoraLoaderModelOnly")
                 response.raise_for_status()
                 return set(response.json()["LoraLoaderModelOnly"]["input"]["required"]["lora_name"][0])
         except (httpx.HTTPError, ValueError, KeyError, TypeError, IndexError):
             return set()
 
-    catalogs = await asyncio.gather(*(catalog(node) for node in COMFYUI_NODES.values() if {"create", "edit"} & node["operations"]))
+    catalogs = await asyncio.gather(*(catalog(node) for node in nodes.values() if {"create", "edit"} & node["operations"]))
     return sorted(set.intersection(*catalogs)) if catalogs else []
 
 

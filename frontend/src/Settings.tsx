@@ -6,6 +6,7 @@ import { api, token } from './api'
 import type { Job, Page, Person, Preset, Settings, Tag } from './api'
 import { Busy, Empty, ErrorBox, IconButton, Notice, PersonNameDialog } from './ui'
 import { PrivacySettings } from './Privacy'
+import { Connections } from './Connections'
 
 const labels: Record<string, string> = { queued: 'In attesa', submitting: 'Invio', running: 'In elaborazione', succeeded: 'Completato', failed: 'Fallito', cancelled: 'Annullato', needs_attention: 'Da verificare' }
 const operations: Record<string, string> = { create: 'Creazione immagine', edit: 'Modifica immagine', upscale: 'Upscale', img2video: 'Generazione video' }
@@ -105,6 +106,7 @@ export function SettingsPage() {
       await cache.invalidateQueries({ queryKey: ['asset'] })
       notice('Persona aggiornata')
     }} />}
-    <section className="settings-section"><h2>Connessioni</h2><div className="result-actions"><button className="secondary" onClick={async () => { try { setDiagnostics(await api('/diagnostics')) } catch (reason) { notice((reason as Error).message) } }}><RotateCcw size={17} />Verifica endpoint</button><button className="secondary" onClick={async () => { try { const result = await api<{ dimensions: number }>('/diagnostics/ml', 'POST'); notice(`Inferenza ML riuscita: ${result.dimensions} dimensioni`) } catch (reason) { notice((reason as Error).message) } }}><Play size={17} />Prova inferenza ML</button></div>{diagnostics && <div className="diagnostics">{Object.entries(diagnostics).map(([name, result]) => <div key={name}><span>{name}</span><span className={result.ok ? 'success-text' : 'error-text'}>{result.ok ? 'Connesso' : result.error}</span></div>)}</div>}</section>
+    <section className="settings-section"><h2>Connessioni</h2><Connections /></section>
+    <section className="settings-section"><h2>Diagnostica</h2><div className="result-actions"><button className="secondary" onClick={async () => { try { setDiagnostics(await api('/diagnostics')) } catch (reason) { notice((reason as Error).message) } }}><RotateCcw size={17} />Verifica endpoint</button><button className="secondary" onClick={async () => { try { const result = await api<{ dimensions: number }>('/diagnostics/ml', 'POST'); notice(`Inferenza ML riuscita: ${result.dimensions} dimensioni`) } catch (reason) { notice((reason as Error).message) } }}><Play size={17} />Prova inferenza ML</button></div>{diagnostics && <div className="diagnostics">{Object.entries(diagnostics).map(([name, result]) => <div key={name}><span>{name}</span><span className={result.ok ? 'success-text' : 'error-text'}>{result.ok ? 'Connesso' : result.error}</span></div>)}</div>}</section>
   </>
 }

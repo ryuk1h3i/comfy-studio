@@ -24,18 +24,31 @@ COMFYUI_URL = os.getenv("COMFYUI_URL", "http://127.0.0.1:8188").rstrip("/")
 OPERATIONS = frozenset({"create", "edit", "upscale", "img2video"})
 
 
+def endpoint_url(value):
+    value = value.strip().rstrip("/")
+    parts = urlsplit(value)
+    if (not value or any(char.isspace() or ord(char) < 32 for char in value)
+            or "\\" in value or parts.scheme not in {"http", "https"} or not parts.hostname
+            or parts.username is not None or parts.password is not None
+            or "?" in value or "#" in value or parts.port == 0):
+        raise ValueError("Usa un URL HTTP(S) senza credenziali, query o frammenti")
+    return value
+
+
 def comfy_nodes(raw):
     entries = json.loads(raw) if raw else [{"id": "default", "url": COMFYUI_URL, "operations": ["create", "edit", "upscale"]}]
+    return parse_comfy_nodes(entries)
+
+
+def parse_comfy_nodes(entries):
     if not isinstance(entries, list) or not entries:
         raise ValueError("COMFYUI_NODES deve essere una lista non vuota")
     nodes = {}
     urls = set()
     for entry in entries:
-        identity, url, operations = entry["id"], entry["url"].rstrip("/"), entry["operations"]
-        parts = urlsplit(url)
+        identity, url, operations = entry["id"], endpoint_url(entry["url"]), entry["operations"]
         if (not isinstance(identity, str) or not identity or len(identity) > 64 or identity in nodes
-                or url in urls or parts.scheme not in {"http", "https"} or not parts.hostname
-                or parts.username or parts.query or parts.fragment or not isinstance(operations, list)
+                or url in urls or not isinstance(operations, list)
                 or not operations or not set(operations) <= OPERATIONS):
             raise ValueError("Nodo non valido in COMFYUI_NODES")
         nodes[identity] = {"url": url, "operations": frozenset(operations)}

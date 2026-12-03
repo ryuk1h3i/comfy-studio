@@ -96,6 +96,7 @@ class Job(Base):
     workflow_hash: Mapped[str] = mapped_column(String(64))
     comfy_id: Mapped[str | None] = mapped_column(String(80), nullable=True)
     comfy_node: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    comfy_url: Mapped[str | None] = mapped_column(Text, nullable=True)
     progress: Mapped[str] = mapped_column(Text, default="In attesa")
     error: Mapped[str] = mapped_column(Text, default="")
     created: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now, index=True)

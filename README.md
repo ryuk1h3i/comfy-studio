@@ -52,7 +52,7 @@ cd comfy-studio
 python3 scripts/configure.py
 ```
 
-Lo script richiede la password direttamente nel terminale, genera segreti distinti e crea `.env` con permessi 600. Impostare `COMFYUI_URL`, `IMMICH_ML_URL` e modelli supportati dall'host remoto. Usare LAN/VPN. Gli endpoint sono amministrativi e non modificabili dal browser. Docker raggiunge l'host tramite `host.docker.internal`, ma una porta esposta solo sul loopback dell'host potrebbe non essere raggiungibile dai container.
+Lo script richiede la password direttamente nel terminale, genera segreti distinti e crea `.env` con permessi 600. Impostare `IMMICH_ML_URL` e i relativi modelli. ComfyUI e Ollama si possono configurare in **Impostazioni > Connessioni**, confermando la password amministratore. Usare solo endpoint fidati su LAN/VPN. Docker raggiunge l'host tramite `host.docker.internal`, ma una porta esposta solo sul loopback dell'host potrebbe non essere raggiungibile dai container.
 
 ```sh
 docker compose config --quiet
@@ -75,7 +75,9 @@ Da Impostazioni verificare gli endpoint e provare **Inferenza ML**: il ping non 
 
 ### Nodi ComfyUI e video
 
-Con il solo `COMFYUI_URL` rimangono disponibili creazione, modifica e upscale sul nodo `default`. Per aggiungere nodi o abilitare Wan, configurare `COMFYUI_NODES` in `.env`, dal piu potente al meno potente:
+In **Impostazioni > Connessioni > ComfyUI**, usare **Aggiungi nodo**, indicare un nome e l'URL, scegliere le operazioni disponibili e ordinare i nodi con le frecce. Salvare con **Salva connessioni**. Non si puo rimuovere o cambiare l'URL di un nodo che ha job attivi o da verificare. Le modifiche si applicano ai nuovi job senza riavvio.
+
+Prima del primo salvataggio dall'app, `COMFYUI_URL` definisce il nodo `default` per creazione, modifica e upscale. In alternativa si puo inizializzare la lista con `COMFYUI_NODES` in `.env`, dal piu potente al meno potente:
 
 ```dotenv
 COMFYUI_NODES='[{"id":"default","url":"http://gpu-fast.lan:8188","operations":["create","edit","upscale","img2video"]},{"id":"gpu-secondaria","url":"http://gpu-backup.lan:8188","operations":["create","edit"]}]'
@@ -87,7 +89,9 @@ Su ogni nodo Flux installare gli stessi modelli, pesi LoRA e versioni dei compon
 
 ### Assistente Ollama
 
-Impostare `OLLAMA_URL` (ad esempio `http://llm.lan:11434`) e `OLLAMA_MODEL` con il nome esatto di un modello gia installato su quell'host. `OLLAMA_SYSTEM_PROMPT` e facoltativo; la richiesta aggiunge il contesto Foto/Video e chiede solo il prompt riscritto. Lasciare entrambi vuoti per nascondere l'assistente. Il testo della bozza viene inviato all'host Ollama quando si preme **Migliora prompt**; non vengono inviati file o altri campi. Utilizzare un host fidato su LAN/VPN. **Scarta** ripristina la bozza e solo **Salva prompt** scrive nella libreria.
+In **Impostazioni > Connessioni > Ollama**, usare **Aggiungi host**, indicare l'URL (es. `http://llm.lan:11434`), inserire la password amministratore e premere **Carica modelli**. Scegliere un modello installato dal menu. Se si salvano piu host, il menu **Host dell'assistente** indica quale usare, oppure consente di disattivare l'assistente.
+
+`OLLAMA_URL` e `OLLAMA_MODEL` sono le impostazioni iniziali quando non e ancora stata salvata una configurazione nell'app. `OLLAMA_SYSTEM_PROMPT` resta facoltativo in `.env`; la richiesta aggiunge il contesto Foto/Video e chiede solo il prompt riscritto. Il testo della bozza viene inviato all'host attivo quando si preme **Migliora prompt**; non vengono inviati file o altri campi. **Scarta** ripristina la bozza e solo **Salva prompt** scrive nella libreria.
 
 ## Blocco privacy con PIN
 
