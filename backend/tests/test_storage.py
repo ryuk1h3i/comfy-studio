@@ -35,7 +35,7 @@ def test_outputs_have_separate_pixel_limit(monkeypatch):
         assert asset.width == 40
 
 
-def test_video_keeps_lineage_and_creates_posters_without_photo_analysis(monkeypatch):
+def test_video_keeps_lineage_and_queues_poster_analysis(monkeypatch):
     initialize()
     frame = io.BytesIO()
     Image.new("RGB", (48, 64), "blue").save(frame, "PNG")
@@ -55,8 +55,9 @@ def test_video_keeps_lineage_and_creates_posters_without_photo_analysis(monkeypa
         database.flush()
         video = store_video(database, b"mock MP4 content", "clip.mp4", job, f"{job.id}:0")
         assert video.media_type == "video" and video.mime == "video/mp4"
-        assert video.duration_seconds == 5.4 and video.analysis == "skipped"
+        assert video.duration_seconds == 5.4 and video.analysis == "pending"
         assert video.input_id == video.root_id == source.id
         assert location(video).read_bytes() == b"mock MP4 content"
+        assert Image.open(location(video, "preview")).size == (48, 64)
         assert Image.open(location(video, "thumb")).size == (48, 64)
     assert calls == ["ffprobe", "ffmpeg"]

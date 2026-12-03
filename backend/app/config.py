@@ -72,7 +72,9 @@ MAX_OUTPUT_PIXELS = int(os.getenv("MAX_OUTPUT_IMAGE_PIXELS", "100000000"))
 JOB_TIMEOUT = int(os.getenv("JOB_TIMEOUT_SECONDS", "1200"))
 ML_TIMEOUT = int(os.getenv("ML_TIMEOUT_SECONDS", "120"))
 DISK_RESERVE = int(os.getenv("DISK_RESERVE_MB", "256")) * 1024 * 1024
+VIDEO_DEFAULTS = {"video_duration": 5, "video_width": 480, "video_height": 640, "video_fps": 16, "video_interpolation": True}
 DEFAULTS = {
+    **VIDEO_DEFAULTS,
     "edit_resolution": 2.0,
     "generation_resolution": [768, 768], "upscale_factor": 3.5,
     "loras": [{"name": os.getenv("LORA_NAME", "FLUX2_KLEIN_UNLOCKED_V2.safetensors"), "weight": 0.8}],

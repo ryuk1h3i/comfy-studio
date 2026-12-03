@@ -38,3 +38,27 @@ def test_validation_and_seed():
         with pytest.raises(ValueError):
             validate_settings(value)
     assert new_seed(42) != 42
+
+
+@pytest.mark.parametrize("interpolate", [True, False])
+def test_video_settings_control_wan_and_output(interpolate):
+    settings = {**DEFAULTS, "video_duration": 7, "video_width": 640, "video_height": 384,
+                "video_fps": 12, "video_interpolation": interpolate}
+    graph, snapshot, _ = build("img2video", settings, "Slow camera pan")
+    wan = graph["129:98"]["inputs"]
+    assert (wan["width"], wan["height"]) == (640, 384)
+    assert graph["129:161"]["inputs"]["value"] == 7
+    assert graph["129:162"]["inputs"]["value"] == 12
+    assert graph["168"]["inputs"]["fps"] == (24 if interpolate else 12)
+    assert graph["168"]["inputs"]["images"] == (["165", 0] if interpolate else ["129:87", 0])
+    assert ("166" in graph) is interpolate
+    assert snapshot["video_interpolation"] is interpolate
+
+
+@pytest.mark.parametrize(("key", "value"), [
+    ("video_duration", 11), ("video_duration", 1.5), ("video_width", 481),
+    ("video_height", 1040), ("video_fps", 15), ("video_interpolation", "false"),
+])
+def test_invalid_video_settings_are_rejected(key, value):
+    with pytest.raises(ValueError, match="Video:"):
+        validate_settings({**DEFAULTS, key: value})

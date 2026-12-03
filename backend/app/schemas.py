@@ -18,14 +18,12 @@ class OllamaConnectionInput(BaseModel):
 
 
 class ConnectionsInput(BaseModel):
-    password: str = Field(min_length=1, max_length=1024)
     comfy_nodes: list[ComfyNodeInput] = Field(min_length=1, max_length=32)
     ollama_hosts: list[OllamaConnectionInput] = Field(max_length=32)
     active_ollama: str | None = Field(default=None, max_length=64)
 
 
 class OllamaModelsInput(BaseModel):
-    password: str = Field(min_length=1, max_length=1024)
     url: str = Field(min_length=1, max_length=2048)
 
 class LoginInput(BaseModel):

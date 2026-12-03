@@ -163,8 +163,7 @@ def get_connections():
 
 
 @app.put("/api/settings/connections", dependencies=[Depends(auth.authenticated)])
-def save_connections(payload: ConnectionsInput, request: Request):
-    auth.confirm_password(request, payload.password)
+def save_connections(payload: ConnectionsInput):
     nodes = parse_comfy_nodes([node.model_dump() for node in payload.comfy_nodes])
     hosts = [{"id": host.id, "url": endpoint_url(host.url), "model": host.model.strip()} for host in payload.ollama_hosts]
     identities = {host["id"] for host in hosts}
@@ -194,8 +193,7 @@ def save_connections(payload: ConnectionsInput, request: Request):
 
 
 @app.post("/api/settings/ollama/models", dependencies=[Depends(auth.authenticated)])
-async def ollama_models(payload: OllamaModelsInput, request: Request):
-    await run_in_threadpool(auth.confirm_password, request, payload.password)
+async def ollama_models(payload: OllamaModelsInput):
     return {"models": await ollama.models(endpoint_url(payload.url))}
 
 
@@ -366,7 +364,7 @@ def reanalyze_assets():
     if not IMMICH_ML_URL:
         raise HTTPException(503, "IMMICH_ML_URL non configurato")
     with session() as database:
-        result = database.execute(update(Asset).where(Asset.deleted.is_(False), Asset.media_type == "image").values(
+        result = database.execute(update(Asset).where(Asset.deleted.is_(False)).values(
             analysis="pending", analysis_attempts=0, analysis_after=0, analysis_error=""))
         return {"queued": result.rowcount}
 
@@ -401,7 +399,7 @@ def patch_asset(identity: str, payload: dict):
         for key in ("favorite", "deleted"):
             if key in payload:
                 setattr(asset, key, bool(payload[key]))
-        if payload.get("reanalyze") and asset.media_type == "image":
+        if payload.get("reanalyze"):
             asset.analysis, asset.analysis_attempts, asset.analysis_after = "pending", 0, 0
             asset.analysis_error = ""
         return asset_data(database, asset)
@@ -597,7 +595,7 @@ def save_tag(payload: dict):
         if "automatic" in payload:
             row.automatic = bool(payload["automatic"])
         row.embedding, row.model = None, ""
-        for asset in database.scalars(select(Asset).where(Asset.deleted.is_(False), Asset.media_type == "image")):
+        for asset in database.scalars(select(Asset).where(Asset.deleted.is_(False))):
             asset.analysis, asset.analysis_after, asset.analysis_attempts = "pending", 0, 0
         database.flush()
         return {"id": row.id, "name": row.name}

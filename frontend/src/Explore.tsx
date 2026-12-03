@@ -17,6 +17,7 @@ export function Explore() {
   const tags = useQuery({ queryKey: ['tags'], queryFn: () => api<Tag[]>('/tags'), refetchInterval: 10000 })
   const mode = params.get('mode') === 'tags' ? 'tags' : 'faces'
   const kind = params.get('kind') || 'all'
+  const mediaType = params.get('media_type') || ''
   const person = params.get('person') || 'any'
   const tag = params.get('tag') || 'any'
   const suggested = params.get('suggested') !== 'false'
@@ -40,6 +41,7 @@ export function Explore() {
   }
   const filters = {
     kind,
+    media_type: mediaType || undefined,
     person_id: mode === 'faces' ? person : undefined,
     tag_id: mode === 'tags' ? tag : undefined,
     include_suggested: mode === 'tags' && suggested,
@@ -59,7 +61,8 @@ export function Explore() {
         {tags.data?.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
       </select></label>}
       {mode === 'faces' && selectedPerson && <IconButton label="Rinomina persona" disabled={renaming} onClick={() => setRenameTarget(selectedPerson)}><Pencil size={18} /></IconButton>}
-      <label>Immagini<select value={kind} onChange={event => filter('kind', event.target.value)}><option value="all">Tutte</option><option value="original">Originali</option><option value="edit">Elaborazioni</option></select></label>
+      <label>Origine<select value={kind} onChange={event => filter('kind', event.target.value)}><option value="all">Tutte</option><option value="original">Originali</option><option value="edit">Elaborazioni</option></select></label>
+      <label>Formato<select value={mediaType} onChange={event => filter('media_type', event.target.value)}><option value="">Foto e video</option><option value="image">Foto</option><option value="video">Video</option></select></label>
       {mode === 'tags' && <label className="check-label"><input type="checkbox" checked={suggested} onChange={event => filter('suggested', String(event.target.checked))} />Includi suggeriti</label>}
     </div>
     <ErrorBox error={mode === 'faces' ? people.error : tags.error} />

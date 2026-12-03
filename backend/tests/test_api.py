@@ -67,6 +67,61 @@ def test_video_player_range_requires_session():
         assert partial.headers["content-range"] == "bytes 2-5/10"
 
 
+def test_video_poster_analysis_and_people_filters(monkeypatch):
+    import asyncio
+    from app import ml
+    from app.db import Face, Person, Tag
+    from app.storage import store
+
+    marker = uuid.uuid4().hex
+    embedding = [1.0] + [0.0] * 31
+    box = {"x1": 0, "y1": 0, "x2": 16, "y2": 16}
+    frame = io.BytesIO()
+    Image.new("RGB", (48, 64), "blue").save(frame, "WEBP")
+    poster = frame.getvalue()
+
+    async def predict(*, image=None, faces=False, query=None):
+        if query is not None:
+            return embedding, [], {}
+        assert image == poster and faces is True
+        return embedding, [{"boundingBox": box, "embedding": embedding}], {"imageWidth": 48, "imageHeight": 64}
+
+    monkeypatch.setattr(ml, "predict", predict)
+    monkeypatch.setattr("app.main.IMMICH_ML_URL", "http://test-ml")
+    with TestClient(app) as client:
+        login = client.post("/api/login", json={"password": ADMIN_PASSWORD})
+        client.headers["x-csrf-token"] = login.json()["csrf"]
+        with session() as database:
+            photo = store(database, poster, f"known-{marker}.webp")
+            known = Person(name=f"known-{marker}")
+            video = Asset(kind="edit", media_type="video", name=f"clip-{marker}.mp4", checksum=marker,
+                          width=48, height=64, mime="video/mp4", extension="mp4", analysis="skipped")
+            tag = Tag(name=marker, description=marker, threshold=0.9)
+            database.add_all([known, video, tag])
+            database.flush()
+            database.add(Face(asset_id=photo.id, person_id=known.id, box=box, embedding=embedding, model=ml.FACE_VERSION, locked=True))
+            atomic_write(location(video, "preview"), poster)
+            video_id, known_id, tag_id = video.id, known.id, tag.id
+
+        path = f"/api/assets/{video_id}"
+        assert client.post("/api/assets/reanalyze").status_code == 200
+        assert client.get(path).json()["analysis"] == "pending"
+        asyncio.run(ml.analyze(video_id))
+        detail = client.get(path).json()
+        assert detail["analysis"] == "done"
+        face, = detail["faces"]
+        assert face["person_id"] == known_id and not face["locked"]
+        assert next(row for row in detail["tags"] if row["id"] == tag_id)["state"] == "suggested"
+        assert client.put(f"{path}/tags/{tag_id}", json={"state": "manual"}).status_code == 200
+        assert client.patch(f"/api/faces/{face['id']}", json={"new_person": f"corrected-{marker}"}).status_code == 200
+        assert client.patch(path, json={"reanalyze": True}).json()["analysis"] == "pending"
+        asyncio.run(ml.analyze(video_id))
+        corrected, = client.get(path).json()["faces"]
+        assert corrected["id"] == face["id"] and corrected["locked"] and corrected["person_id"] != known_id
+        results = client.get("/api/assets", params={"kind": "all", "media_type": "video", "tag_id": tag_id, "person_id": corrected["person_id"]})
+        assert [row["id"] for row in results.json()["items"]] == [video_id]
+
+
 def test_prompt_search_matches_partial_words_in_title_text_and_category():
     with TestClient(app) as client:
         login = client.post("/api/login", json={"password": ADMIN_PASSWORD})

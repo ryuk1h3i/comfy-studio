@@ -109,7 +109,7 @@ def store_video(database, data, name, job, output_key):
             raise ValueError("Impossibile leggere il video MP4/H.264") from error
     asset = Asset(id=identifier(), kind="edit", media_type="video", duration_seconds=duration,
                   name=Path(name).stem[:195] + ".mp4", checksum=hashlib.sha256(data).hexdigest(),
-                  width=width, height=height, mime="video/mp4", extension="mp4", analysis="skipped",
+                  width=width, height=height, mime="video/mp4", extension="mp4",
                   job_id=job.id, output_key=output_key, input_id=job.input_id, root_id=job.root_id)
     atomic_write(location(asset), data)
     for variant, poster in posters.items():

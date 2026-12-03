@@ -50,7 +50,7 @@ def test_connections_settings_discover_models_and_apply_to_jobs(monkeypatch):
 
     monkeypatch.setattr(ollama.httpx, "AsyncClient", lambda **kwargs: original_client(**kwargs, transport=httpx.MockTransport(upstream)))
     url = "http://llm-settings:11434"
-    payload = {"password": ADMIN_PASSWORD, "comfy_nodes": [
+    payload = {"comfy_nodes": [
         {"id": "settings-fast", "url": "http://fast-settings:8188", "operations": ["create", "img2video"]},
         {"id": "settings-backup", "url": "http://backup-settings:8188", "operations": ["create"]},
     ], "ollama_hosts": [{"id": "llm", "url": url, "model": "first:latest"}], "active_ollama": "llm"}
@@ -58,13 +58,14 @@ def test_connections_settings_discover_models_and_apply_to_jobs(monkeypatch):
     with TestClient(app) as client:
         try:
             assert client.get("/api/settings/connections").status_code == 401
+            assert client.put("/api/settings/connections", json=payload).status_code == 401
             login = client.post("/api/login", json={"password": ADMIN_PASSWORD})
-            assert client.post("/api/settings/ollama/models", json={"url": url, "password": ADMIN_PASSWORD}).status_code == 403
+            assert client.put("/api/settings/connections", json=payload).status_code == 403
+            assert client.post("/api/settings/ollama/models", json={"url": url}).status_code == 403
             client.headers["x-csrf-token"] = login.json()["csrf"]
-            assert client.post("/api/settings/ollama/models", json={"url": url, "password": "wrong"}).status_code == 400
-            assert client.post("/api/settings/ollama/models", json={"url": "file:///tmp/test", "password": ADMIN_PASSWORD}).status_code == 400
+            assert client.post("/api/settings/ollama/models", json={"url": "file:///tmp/test"}).status_code == 400
             assert not requests
-            assert client.post("/api/settings/ollama/models", json={"url": url, "password": ADMIN_PASSWORD}).json() == {"models": ["first:latest", "second:latest"]}
+            assert client.post("/api/settings/ollama/models", json={"url": url}).json() == {"models": ["first:latest", "second:latest"]}
             saved = client.put("/api/settings/connections", json=payload)
             assert saved.status_code == 200 and "password" not in saved.json()
             assert client.get("/api/settings/connections").json() == saved.json()

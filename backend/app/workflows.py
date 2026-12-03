@@ -4,7 +4,7 @@ import json
 import math
 import secrets
 
-from .config import WORKFLOWS
+from .config import VIDEO_DEFAULTS, WORKFLOWS
 
 TEMPLATES = {
     "create": "flux2-klein-9b-q4-create-api.json",
@@ -22,7 +22,8 @@ def seed_input(operation):
 
 
 def validate_settings(value):
-    result = copy.deepcopy(value)
+    result = copy.deepcopy({**VIDEO_DEFAULTS, **value})
+    validate_video(result)
     if not 0.1 <= float(result["edit_resolution"]) <= 4 or not 1 <= float(result["upscale_factor"]) <= 4:
         raise ValueError("Edit: 0.1-4 MP; upscale: 1-4x")
     dimensions = result["generation_resolution"]
@@ -46,6 +47,18 @@ def validate_settings(value):
     return result
 
 
+def validate_video(settings):
+    duration, width, height, fps = (settings[key] for key in ("video_duration", "video_width", "video_height", "video_fps"))
+    if type(duration) is not int or not 1 <= duration <= 10:
+        raise ValueError("Video: durata da 1 a 10 secondi interi")
+    if any(type(side) is not int or not 256 <= side <= 1024 or side % 16 for side in (width, height)):
+        raise ValueError("Video: lati da 256 a 1024 pixel, multipli di 16")
+    if type(fps) is not int or fps not in {8, 12, 16, 20, 24}:
+        raise ValueError("Video: scegli 8, 12, 16, 20 o 24 FPS")
+    if type(settings["video_interpolation"]) is not bool:
+        raise ValueError("Video: interpolazione non valida")
+
+
 def new_seed(previous):
     return (int(previous) + 1 + secrets.randbelow(2**32 - 1)) % 2**32
 
@@ -60,7 +73,18 @@ def build(operation, settings, instruction, template=None):
     if operation in INPUT_NODES:
         prompt[INPUT_NODES[operation]]["inputs"]["image"] = "__STUDIO_INPUT__"
     if operation == "img2video":
+        settings = {**VIDEO_DEFAULTS, **settings}
+        validate_video(settings)
         prompt["129:93"]["inputs"]["text"] = instruction
+        prompt["129:98"]["inputs"].update(width=settings["video_width"], height=settings["video_height"])
+        prompt["129:161"]["inputs"]["value"] = settings["video_duration"]
+        prompt["129:162"]["inputs"]["value"] = settings["video_fps"]
+        interpolate = settings["video_interpolation"]
+        prompt["168"]["inputs"].update(fps=settings["video_fps"] * (2 if interpolate else 1),
+                                       images=["165" if interpolate else "129:87", 0])
+        if not interpolate:
+            for node_id in ("165", "166", "167", "129:94"):
+                del prompt[node_id]
     elif operation == "upscale":
         prompt["66:57"]["inputs"]["resize_type.multiplier"] = settings["upscale_factor"]
     else:

@@ -25,7 +25,6 @@ function ConnectionForm({ initial }: { initial: ConnectionSettings }) {
   const [nodes, setNodes] = useState(() => initial.comfy_nodes.map(withKey))
   const [hosts, setHosts] = useState(() => initial.ollama_hosts.map(withKey))
   const [active, setActive] = useState(() => hosts.find(host => host.id === initial.active_ollama)?.rowKey || '')
-  const [password, setPassword] = useState('')
   const [catalogs, setCatalogs] = useState<Record<string, Catalog>>({})
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState('')
@@ -55,7 +54,7 @@ function ConnectionForm({ initial }: { initial: ConnectionSettings }) {
     const url = host.url.trim()
     setCatalogs(current => ({ ...current, [host.rowKey]: { url, loading: true } }))
     try {
-      const { models } = await api<{ models: string[] }>('/settings/ollama/models', 'POST', { password, url })
+      const { models } = await api<{ models: string[] }>('/settings/ollama/models', 'POST', { url })
       setCatalogs(current => current[host.rowKey]?.url === url ? { ...current, [host.rowKey]: { url, models } } : current)
       setHosts(current => current.map(item => item.rowKey === host.rowKey && item.url.trim() === url && !models.includes(item.model)
         ? { ...item, model: '' } : item))
@@ -69,7 +68,6 @@ function ConnectionForm({ initial }: { initial: ConnectionSettings }) {
     setSaving(true); setError('')
     try {
       const saved = await api<ConnectionSettings>('/settings/connections', 'PUT', {
-        password,
         comfy_nodes: nodes.map(({ id, url, operations }) => ({ id, url, operations })),
         ollama_hosts: hosts.map(({ id, url, model }) => ({ id, url, model })),
         active_ollama: hosts.find(host => host.rowKey === active)?.id ?? null,
@@ -77,7 +75,6 @@ function ConnectionForm({ initial }: { initial: ConnectionSettings }) {
       cache.setQueryData(['connections'], saved)
       setNodes(current => saved.comfy_nodes.map((node, index) => ({ ...node, rowKey: current[index].rowKey })))
       setHosts(current => saved.ollama_hosts.map((host, index) => ({ ...host, rowKey: current[index].rowKey })))
-      setPassword('')
       for (const key of ['session', 'loras', 'comfy-nodes']) void cache.invalidateQueries({ queryKey: [key] })
       notice('Connessioni salvate')
     } catch (reason) { setError((reason as Error).message) }
@@ -102,7 +99,6 @@ function ConnectionForm({ initial }: { initial: ConnectionSettings }) {
       </fieldset>)}
       <div className="section-toolbar"><h3>Ollama</h3><button type="button" className="secondary" disabled={hosts.length >= 32} onClick={addHost}><Plus size={17} />Aggiungi host</button></div>
       <label>Host dell’assistente<select value={active} onChange={event => setActive(event.target.value)}><option value="">Disattivato</option>{hosts.map((host, index) => <option value={host.rowKey} key={host.rowKey}>{host.id || `Host ${index + 1}`}</option>)}</select></label>
-      <label>Password amministratore<input type="password" autoComplete="current-password" value={password} maxLength={1024} onChange={event => setPassword(event.target.value)} required /></label>
       {hosts.map((host, index) => {
         const catalog = catalogs[host.rowKey]?.url === host.url.trim() ? catalogs[host.rowKey] : undefined
         const models = catalog?.models ?? (host.model ? [host.model] : [])
@@ -117,14 +113,14 @@ function ConnectionForm({ initial }: { initial: ConnectionSettings }) {
             {models.map(model => <option key={model} value={model}>{model}</option>)}
           </select></label>
           <div className="result-actions">
-            <button type="button" className="secondary" disabled={!host.url.trim() || !password || catalogs[host.rowKey]?.loading} onClick={() => void loadModels(host)}><RotateCcw size={17} />{catalog?.loading ? 'Caricamento...' : 'Carica modelli'}</button>
+            <button type="button" className="secondary" disabled={!host.url.trim() || catalogs[host.rowKey]?.loading} onClick={() => void loadModels(host)}><RotateCcw size={17} />{catalog?.loading ? 'Caricamento...' : 'Carica modelli'}</button>
             <IconButton label={`Rimuovi host Ollama ${index + 1}`} onClick={() => { setHosts(current => current.filter(item => item.rowKey !== host.rowKey)); if (active === host.rowKey) setActive('') }}><Trash2 size={17} /></IconButton>
           </div>
           <ErrorBox error={catalog?.error} />
         </fieldset>
       })}
       <ErrorBox error={error} />
-      <button className="primary" disabled={saving || !password || hosts.some(host => catalogs[host.rowKey]?.loading)}><Save size={18} />{saving ? 'Salvataggio...' : 'Salva connessioni'}</button>
+      <button className="primary" disabled={saving || hosts.some(host => catalogs[host.rowKey]?.loading)}><Save size={18} />{saving ? 'Salvataggio...' : 'Salva connessioni'}</button>
     </fieldset>
   </form>
 }
