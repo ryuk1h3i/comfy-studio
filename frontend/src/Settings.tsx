@@ -10,7 +10,7 @@ import { Connections } from './Connections'
 import './settings-menu.css'
 
 const labels: Record<string, string> = { queued: 'In attesa', submitting: 'Invio', running: 'In elaborazione', succeeded: 'Completato', failed: 'Fallito', cancelled: 'Annullato', needs_attention: 'Da verificare' }
-const operations: Record<string, string> = { create: 'Creazione immagine', edit: 'Modifica immagine', upscale: 'Upscale', img2video: 'Generazione video' }
+const operations: Record<string, string> = { create: 'Creazione immagine', edit: 'Modifica immagine', upscale: 'Upscale', img2video: 'Generazione video', video_extend: 'Estensione video', video_upscale: 'Upscale video' }
 const nodeLabels = { idle: 'Libero', busy: 'Occupato', offline: 'Offline' }
 type ComfyNode = { id: string; state: keyof typeof nodeLabels; operations: string[] }
 

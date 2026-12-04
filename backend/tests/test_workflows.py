@@ -76,3 +76,18 @@ def test_video_extension_reuses_wan_with_a_video_prefix():
     for node in ("129:90", "129:95", "129:96", "129:101", "129:102"):
         assert graph[node] == original[node]
     assert all(value[0] in graph for node in graph.values() for value in node["inputs"].values() if isinstance(value, list))
+
+
+def test_video_upscale_reuses_seedvr_without_interpolation():
+    settings = {**DEFAULTS, "upscale_factor": 2.5}
+    image, _, _ = build("upscale", settings, "")
+    graph, _, _ = build("video_upscale", settings, "")
+    assert graph["1"] == {"class_type": "LoadVideo", "inputs": {"file": "__STUDIO_INPUT__"}}
+    assert graph["10"]["inputs"]["video"] == ["1", 0]
+    assert graph["66:57"]["inputs"]["input"] == ["10", 0]
+    assert graph["66:57"]["inputs"]["resize_type.multiplier"] == 2.5
+    assert graph["11"]["inputs"] == {"images": ["66:59", 0], "audio": ["10", 1], "fps": ["10", 2]}
+    assert graph["9"]["inputs"]["codec"] == "h264"
+    for node in ("66:51", "66:52", "66:54"):
+        assert graph[node] == image[node]
+    assert all(value[0] in graph for node in graph.values() for value in node["inputs"].values() if isinstance(value, list))

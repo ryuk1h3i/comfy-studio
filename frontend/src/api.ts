@@ -1,5 +1,5 @@
 export type MediaType = 'image' | 'video'
-export interface StudioSession { csrf: string; development: boolean; img2video?: boolean; prompt_assistant?: boolean }
+export interface StudioSession { csrf: string; development: boolean; img2video?: boolean; video_upscale?: boolean; prompt_assistant?: boolean }
 export interface Preset {
   id: string; title: string; text: string; category: string; tags: string[];
   media_type?: MediaType

@@ -21,11 +21,15 @@ EXTEND_FRAMES = 5 * EXTEND_FPS
 INPUT_NODES["video_extend"] = "97"
 SEED_INPUTS["video_extend"] = SEED_INPUTS["img2video"]
 OUTPUT_NODES["video_extend"] = OUTPUT_NODES["img2video"]
-VIDEO_OUTPUTS = frozenset({"img2video", "video_extend"})
+INPUT_NODES["video_upscale"] = INPUT_NODES["upscale"]
+SEED_INPUTS["video_upscale"] = SEED_INPUTS["upscale"]
+OUTPUT_NODES["video_upscale"] = OUTPUT_NODES["upscale"]
+VIDEO_INPUTS = frozenset({"video_extend", "video_upscale"})
+VIDEO_OUTPUTS = VIDEO_INPUTS | {"img2video"}
 
 
 def input_field(operation):
-    return "file" if operation == "video_extend" else "image"
+    return "file" if operation in VIDEO_INPUTS else "image"
 
 
 def seed_input(operation):
@@ -75,6 +79,21 @@ def new_seed(previous):
 
 
 def build(operation, settings, instruction, template=None):
+    if operation == "video_upscale":
+        prompt, settings, _ = build("upscale", settings, instruction, template)
+        prompt["1"] = {"class_type": "LoadVideo", "inputs": {"file": "__STUDIO_INPUT__"}}
+        prompt["10"] = {"class_type": "GetVideoComponents", "inputs": {"video": ["1", 0]}}
+        prompt["66:57"]["inputs"]["input"] = ["10", 0]
+        del prompt["66:50"]
+        for node_id in ("66:48", "66:55"):
+            prompt[node_id]["inputs"].update(temporal_size=32, temporal_overlap=8)
+        prompt["11"] = {"class_type": "CreateVideo", "inputs": {
+            "images": ["66:59", 0], "audio": ["10", 1], "fps": ["10", 2],
+        }}
+        prompt["9"] = {"class_type": "SaveVideo", "inputs": {
+            "video": ["11", 0], "filename_prefix": "video/Studio-SeedVR2", "format": "mp4", "codec": "h264",
+        }}
+        return prompt, settings, hashlib.sha256(json.dumps(prompt, sort_keys=True).encode()).hexdigest()
     if operation == "video_extend":
         prompt, settings, _ = build("img2video", {
             **settings, "video_duration": 5, "video_fps": EXTEND_FPS, "video_interpolation": False,

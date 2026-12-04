@@ -4,7 +4,14 @@ import subprocess
 
 import pytest
 
-from app.video import extension_context, ffmpeg, join_extension, video_info
+from app.video import extension_context, ffmpeg, join_extension, validate_upscale_source, video_info
+
+
+def test_upscale_guard_uses_source_frame_count_and_factor(monkeypatch):
+       monkeypatch.setattr("app.video.video_info", lambda path: {"width": 480, "height": 640, "nb_frames": "160"})
+       validate_upscale_source("source.mp4", 2)
+       with pytest.raises(ValueError, match="riduci il fattore"):
+              validate_upscale_source("source.mp4", 4)
 
 
 @pytest.mark.skipif(not shutil.which("ffmpeg") or not shutil.which("ffprobe"), reason="FFmpeg non disponibile")

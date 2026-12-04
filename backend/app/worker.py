@@ -1,7 +1,7 @@
 import argparse
 import asyncio
 import copy
-from contextlib import suppress
+from contextlib import nullcontext, suppress
 import fcntl
 import hashlib
 import json
@@ -18,8 +18,8 @@ from .connections import current_nodes
 from .db import Asset, Job, JobTiming, engine, initialize, now, session
 from .jobs import claim
 from .storage import MAX_VIDEO_BYTES, location, store, store_video
-from .video import extension_context, join_extension
-from .workflows import INPUT_NODES, OUTPUT_NODES, VIDEO_OUTPUTS, input_field
+from .video import extension_context, join_extension, validate_upscale_source
+from .workflows import INPUT_NODES, OUTPUT_NODES, VIDEO_INPUTS, VIDEO_OUTPUTS, input_field
 
 LOGGER = logging.getLogger("studio.worker")
 UPLOAD_BACKOFF = 15
@@ -63,18 +63,21 @@ async def execute(client, job):
     graph = copy.deepcopy(job.workflow)
     try:
         if job.input_id:
-            extending = job.operation == "video_extend"
+            is_video = job.operation in VIDEO_INPUTS
             with session() as database:
                 asset = database.get(Asset, job.input_id)
-                path = location(asset, "original" if extending else "working")
-            if extending:
+                path = location(asset, "original" if is_video else "working")
+            if job.operation == "video_extend":
                 data = await asyncio.to_thread(extension_context, path, job.settings["video_width"], job.settings["video_height"])
-                extension, mime = "mp4", "video/mp4"
+            elif job.operation == "video_upscale":
+                await asyncio.to_thread(validate_upscale_source, path, job.settings["upscale_factor"])
+                data = None
             else:
                 data = path.read_bytes()
-                extension, mime = "png", "image/png"
-            uploaded = await client.post("/upload/image", files={"image": (f"studio-{job.id}.{extension}", data, mime)},
-                                         data={"type": "input", "overwrite": "false"})
+            extension, mime = ("mp4", "video/mp4") if is_video else ("png", "image/png")
+            with path.open("rb") if data is None else nullcontext(data) as media:
+                uploaded = await client.post("/upload/image", files={"image": (f"studio-{job.id}.{extension}", media, mime)},
+                                             data={"type": "input", "overwrite": "false"})
             uploaded.raise_for_status()
             item = uploaded.json()
             graph[INPUT_NODES[job.operation]]["inputs"][input_field(job.operation)] = "/".join(filter(None, [item.get("subfolder"), item["name"]]))
@@ -82,7 +85,8 @@ async def execute(client, job):
         if isinstance(error, httpx.TransportError) or (isinstance(error, httpx.HTTPStatusError) and error.response.status_code >= 500):
             update(job.id, status="queued", comfy_node=None, comfy_url=None, progress="Upload non disponibile, in attesa di un nodo", error="")
             return True
-        update(job.id, status="failed", error=f"Upload fallito: {type(error).__name__}")
+        detail = str(error) if job.operation == "video_upscale" and isinstance(error, ValueError) else type(error).__name__
+        update(job.id, status="failed", error=f"Upload fallito: {detail}")
         return
     update(job.id, workflow=graph, workflow_hash=hashlib.sha256(json.dumps(graph, sort_keys=True).encode()).hexdigest(), progress="Invio a ComfyUI")
     try:

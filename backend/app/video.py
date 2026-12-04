@@ -10,6 +10,7 @@ from .workflows import EXTEND_CONTEXT, EXTEND_FPS, EXTEND_FRAMES
 
 MP4_INPUT = ["-protocol_whitelist", "file", "-f", "mov", "-threads", "1"]
 MP4_OUTPUT = ["-c:v", "libx264", "-threads", "2", "-pix_fmt", "yuv420p", "-movflags", "+faststart"]
+MAX_UPSCALE_BATCH_PIXELS = 250_000_000
 
 
 def ffmpeg(*args, timeout):
@@ -19,11 +20,21 @@ def ffmpeg(*args, timeout):
 
 def video_info(path, count=False):
     command = ["ffprobe", "-v", "error", *MP4_INPUT, "-select_streams", "v:0",
-               "-show_entries", "stream=width,height,avg_frame_rate,nb_read_frames", "-of", "json"]
+               "-show_entries", "stream=width,height,avg_frame_rate,nb_frames,nb_read_frames", "-of", "json"]
     if count:
         command.append("-count_frames")
     result = subprocess.run([*command, str(path)], capture_output=True, check=True, timeout=30)
     return json.loads(result.stdout)["streams"][0]
+
+
+def validate_upscale_source(path, factor):
+    info = video_info(path)
+    frames = info.get("nb_frames") or video_info(path, count=True).get("nb_read_frames")
+    if not frames or int(frames) < 1:
+        raise ValueError("Il video non contiene fotogrammi")
+    width, height = (round(info[key] * factor) for key in ("width", "height"))
+    if max(width, height) > 4096 or width * height * int(frames) > MAX_UPSCALE_BATCH_PIXELS:
+        raise ValueError("Video troppo grande per l'upscale: riduci il fattore o usa un clip piu corto")
 
 
 def fit(width, height):
