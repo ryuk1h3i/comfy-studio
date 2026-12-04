@@ -12,7 +12,6 @@ from .workflows import EXTEND_CONTEXT, EXTEND_FPS, EXTEND_FRAMES
 MP4_INPUT = ["-protocol_whitelist", "file", "-f", "mov", "-threads", "1"]
 MP4_OUTPUT = ["-c:v", "libx264", "-threads", "2", "-pix_fmt", "yuv420p", "-movflags", "+faststart"]
 MAX_UPSCALE_BATCH_PIXELS = 250_000_000
-TAIL = f"reverse,fps={EXTEND_FPS},trim=end_frame={EXTEND_CONTEXT},reverse"
 COLOR_OUTPUT = "out_color_matrix=bt709:out_range=tv"
 COLOR_TAGS = ["-colorspace", "bt709", "-color_range", "tv"]
 
@@ -46,31 +45,35 @@ def fit(width, height):
             f"pad={width}:{height}:(ow-iw)/2:(oh-ih)/2,setsar=1")
 
 
-def extension_context(source, width, height):
+def tail_filter(context_frames):
+    return f"reverse,fps={EXTEND_FPS},trim=end_frame={context_frames},reverse"
+
+
+def extension_context(source, width, height, context_frames=EXTEND_CONTEXT):
     with TemporaryDirectory(dir=DATA) as temporary:
         context = Path(temporary) / "context.mp4"
         ffmpeg(*MP4_INPUT, "-sseof", "-2", "-i", str(source), "-map", "0:v:0", "-an", "-vf",
-                   f"{TAIL},scale=iw:ih:{COLOR_OUTPUT},{fit(width, height)}",
+                   f"{tail_filter(context_frames)},scale=iw:ih:{COLOR_OUTPUT},{fit(width, height)}",
                    *MP4_OUTPUT, *COLOR_TAGS, str(context), timeout=30)
-        if int(video_info(context, count=True)["nb_read_frames"]) != EXTEND_CONTEXT:
+        if int(video_info(context, count=True)["nb_read_frames"]) != context_frames:
             raise ValueError("Video troppo breve per estrarre il contesto")
         return context.read_bytes()
 
 
-def color_sample(path, filters, tail=False):
+def color_sample(path, filters, context_frames, tail=False):
     seek = ("-sseof", "-2") if tail else ()
     data = ffmpeg(*MP4_INPUT, *seek, "-i", str(path), "-map", "0:v:0", "-an", "-vf",
                   f"{filters},scale=64:64:{COLOR_OUTPUT},format=yuv444p",
-                  "-frames:v", str(EXTEND_CONTEXT), "-f", "rawvideo", "pipe:1", timeout=30)
+                  "-frames:v", str(context_frames), "-f", "rawvideo", "pipe:1", timeout=30)
     plane = 64 * 64
     stride = 3 * plane
     return [b"".join(data[start + offset:start + offset + plane] for start in range(0, len(data), stride))
             for offset in range(0, stride, plane)]
 
 
-def extension_color_filter(source, segment, width, height, segment_fps):
-    reference = color_sample(source, f"{TAIL},scale=iw:ih:{COLOR_OUTPUT},{fit(width, height)}", tail=True)
-    generated = color_sample(segment, f"fps={EXTEND_FPS}:round=up" if segment_fps != EXTEND_FPS else "null")
+def extension_color_filter(source, segment, width, height, segment_fps, context_frames):
+    reference = color_sample(source, f"{tail_filter(context_frames)},scale=iw:ih:{COLOR_OUTPUT},{fit(width, height)}", context_frames, tail=True)
+    generated = color_sample(segment, f"fps={EXTEND_FPS}:round=up" if segment_fps != EXTEND_FPS else "null", context_frames)
     if not all(reference + generated):
         return "null"
     expressions = []
@@ -82,7 +85,7 @@ def extension_color_filter(source, segment, width, height, segment_fps):
     return "lutyuv=" + ":".join(expressions)
 
 
-def join_extension(source, data):
+def join_extension(source, data, context_frames=EXTEND_CONTEXT):
     with TemporaryDirectory(dir=DATA) as temporary:
         segment = Path(temporary) / "segment.mp4"
         output = Path(temporary) / "extended.mp4"
@@ -92,14 +95,14 @@ def join_extension(source, data):
         if segment_fps not in (EXTEND_FPS, 2 * EXTEND_FPS):
             raise ValueError("FPS della continuazione non supportati")
         multiplier = int(segment_fps / EXTEND_FPS)
-        start, end = EXTEND_CONTEXT * multiplier, (EXTEND_CONTEXT + EXTEND_FRAMES) * multiplier
+        start, end = context_frames * multiplier, (context_frames + EXTEND_FRAMES) * multiplier
         if int(generated["nb_read_frames"]) < end:
             raise ValueError("ComfyUI ha restituito una continuazione troppo breve")
         info = video_info(source)
         width, height = (info[key] + info[key] % 2 for key in ("width", "height"))
         fps = min(Fraction(info["avg_frame_rate"]), Fraction(60))
         generated_width, generated_height = generated["width"], generated["height"]
-        color_filter = extension_color_filter(source, segment, generated_width, generated_height, segment_fps)
+        color_filter = extension_color_filter(source, segment, generated_width, generated_height, segment_fps, context_frames)
         scale = min(generated_width / info["width"], generated_height / info["height"])
         crop_width, crop_height = (max(2, int(info[key] * scale + 1e-6) // 2 * 2) for key in ("width", "height"))
         normalize = f"scale=iw:ih:{COLOR_OUTPUT},format=yuv444p"

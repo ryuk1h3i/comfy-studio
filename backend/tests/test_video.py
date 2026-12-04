@@ -44,8 +44,11 @@ def test_extension_matches_color_and_removes_padding_at_32_fps(tmp_path):
        output = tmp_path / "extended.mp4"
        ffmpeg("-f", "lavfi", "-i", "color=c=0x688090:s=320x240:r=32:d=2", "-c:v", "libx264", str(source), timeout=30)
        ffmpeg("-f", "lavfi", "-i", "color=c=0x825c72:s=256x192:r=32", "-vf", "pad=256:256:0:32",
-                 "-frames:v", "185", "-c:v", "libx264", str(segment), timeout=30)
-       output.write_bytes(join_extension(source, segment.read_bytes()))
+              "-frames:v", "193", "-c:v", "libx264", str(segment), timeout=30)
+       context = tmp_path / "context.mp4"
+       context.write_bytes(extension_context(source, 256, 256, 13))
+       assert int(video_info(context, count=True)["nb_read_frames"]) == 13
+       output.write_bytes(join_extension(source, segment.read_bytes(), 13))
 
        def region_rgb(path, timestamp):
               data = ffmpeg("-ss", timestamp, "-i", str(path), "-vf", "crop=32:16:112:4,scale=1:1:flags=area",

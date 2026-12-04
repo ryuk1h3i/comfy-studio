@@ -19,7 +19,7 @@ from .db import Asset, Job, JobTiming, engine, initialize, now, session
 from .jobs import claim
 from .storage import MAX_VIDEO_BYTES, location, store, store_video
 from .video import extension_context, join_extension, validate_upscale_source
-from .workflows import INPUT_NODES, OUTPUT_NODES, VIDEO_INPUTS, VIDEO_OUTPUTS, input_field
+from .workflows import EXTEND_CONTEXT, INPUT_NODES, OUTPUT_NODES, VIDEO_INPUTS, VIDEO_OUTPUTS, input_field
 
 LOGGER = logging.getLogger("studio.worker")
 UPLOAD_BACKOFF = 15
@@ -68,7 +68,8 @@ async def execute(client, job):
                 asset = database.get(Asset, job.input_id)
                 path = location(asset, "original" if is_video else "working")
             if job.operation == "video_extend":
-                data = await asyncio.to_thread(extension_context, path, job.settings["video_width"], job.settings["video_height"])
+                data = await asyncio.to_thread(extension_context, path, job.settings["video_width"], job.settings["video_height"],
+                                               job.settings.get("extension_context_frames", EXTEND_CONTEXT))
             elif job.operation == "video_upscale":
                 await asyncio.to_thread(validate_upscale_source, path, job.settings["upscale_factor"])
                 data = None
@@ -217,7 +218,7 @@ def save_video(data, filename, job, output_key):
     if job.operation == "video_extend":
         with session() as database:
             source = location(database.get(Asset, job.input_id))
-        data = join_extension(source, data)
+        data = join_extension(source, data, job.settings.get("extension_context_frames", EXTEND_CONTEXT))
     with session() as database:
         store_video(database, data, filename, job, output_key)
 

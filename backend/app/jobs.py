@@ -85,6 +85,8 @@ def enqueue(database, payload):
             instruction = instruction or (source.instruction if source else "") or "Continue the same shot and motion."
             width, height = extension_dimensions(asset.width, asset.height)
             settings.update(video_width=width, video_height=height, seed=new_seed(settings.get("seed", 0)))
+        elif "extension_context_frames" not in settings:
+            template = None
     if operation not in UPSCALES and not instruction:
         raise HTTPException(400, "Scrivi un prompt")
     if operation in UPSCALES:

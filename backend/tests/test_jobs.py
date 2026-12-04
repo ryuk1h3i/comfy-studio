@@ -95,6 +95,11 @@ def test_video_extension_accepts_video_and_keeps_parent_on_repeat(monkeypatch):
         repeated = enqueue(database, JobInput(token=uuid.uuid4().hex, input_id=output.id, action="repeat"))
         assert repeated.operation == "video_extend" and repeated.input_id == source.id
         assert repeated.workflow["97"]["inputs"]["file"] == "__STUDIO_INPUT__"
+        job.settings = {key: value for key, value in job.settings.items() if key != "extension_context_frames"}
+        job.workflow = {key: value for key, value in job.workflow.items() if key != "170"}
+        upgraded = enqueue(database, JobInput(token=uuid.uuid4().hex, input_id=output.id, action="repeat"))
+        assert upgraded.settings["extension_context_frames"] == 13
+        assert upgraded.workflow["170"]["class_type"] == "ReplaceVideoLatentFrames"
         chained = enqueue(database, JobInput(token=uuid.uuid4().hex, operation="video_extend", input_id=output.id))
         assert chained.input_id == output.id
 

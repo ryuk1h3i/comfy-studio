@@ -71,7 +71,12 @@ def test_video_extension_reuses_wan_with_a_video_prefix(interpolate):
     assert graph["97"] == {"class_type": "LoadVideo", "inputs": {"file": "__STUDIO_INPUT__"}}
     assert graph["167"]["inputs"]["video"] == ["97", 0]
     assert graph["129:98"]["inputs"]["start_image"] == ["167", 0]
-    assert graph["129:98"]["inputs"]["length"] == (93 if interpolate else 89)
+    assert snapshot["extension_context_frames"] == 13
+    assert graph["129:98"]["inputs"]["length"] == (97 if interpolate else 93)
+    assert graph["129:131"]["inputs"]["value"] is False
+    assert graph["169"]["inputs"]["pixels"] == ["167", 0]
+    assert graph["170"]["inputs"] == {"destination": ["129:85", 0], "source": ["169", 0], "index": 0}
+    assert graph["129:87"]["inputs"]["samples"] == ["170", 0]
     assert graph["168"]["inputs"]["fps"] == (32 if interpolate else 16)
     assert snapshot["video_interpolation"] is interpolate
     if interpolate:
