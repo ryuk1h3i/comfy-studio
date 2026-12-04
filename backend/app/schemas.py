@@ -60,7 +60,7 @@ class PromptAssistInput(BaseModel):
 
 class JobInput(BaseModel):
     token: str = Field(min_length=8, max_length=100)
-    operation: Literal["create", "edit", "upscale", "img2video", "video_extend", "video_upscale"] = "create"
+    operation: Literal["create", "edit", "upscale", "img2video"] = "create"
     input_id: str | None = None
     prompt_id: str | None = None
     instruction: str = Field(default="", max_length=16000)

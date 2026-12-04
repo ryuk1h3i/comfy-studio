@@ -1,7 +1,7 @@
 import argparse
 import asyncio
 import copy
-from contextlib import nullcontext, suppress
+from contextlib import suppress
 import fcntl
 import hashlib
 import json
@@ -18,8 +18,7 @@ from .connections import current_nodes
 from .db import Asset, Job, JobTiming, engine, initialize, now, session
 from .jobs import claim
 from .storage import MAX_VIDEO_BYTES, location, store, store_video
-from .video import extension_context, join_extension, validate_upscale_source
-from .workflows import EXTEND_CONTEXT, INPUT_NODES, OUTPUT_NODES, VIDEO_INPUTS, VIDEO_OUTPUTS, input_field
+from .workflows import INPUT_NODES, OUTPUT_NODES
 
 LOGGER = logging.getLogger("studio.worker")
 UPLOAD_BACKOFF = 15
@@ -63,31 +62,19 @@ async def execute(client, job):
     graph = copy.deepcopy(job.workflow)
     try:
         if job.input_id:
-            is_video = job.operation in VIDEO_INPUTS
             with session() as database:
                 asset = database.get(Asset, job.input_id)
-                path = location(asset, "original" if is_video else "working")
-            if job.operation == "video_extend":
-                data = await asyncio.to_thread(extension_context, path, job.settings["video_width"], job.settings["video_height"],
-                                               job.settings.get("extension_context_frames", EXTEND_CONTEXT))
-            elif job.operation == "video_upscale":
-                await asyncio.to_thread(validate_upscale_source, path, job.settings["upscale_factor"])
-                data = None
-            else:
-                data = path.read_bytes()
-            extension, mime = ("mp4", "video/mp4") if is_video else ("png", "image/png")
-            with path.open("rb") if data is None else nullcontext(data) as media:
-                uploaded = await client.post("/upload/image", files={"image": (f"studio-{job.id}.{extension}", media, mime)},
-                                             data={"type": "input", "overwrite": "false"})
+                data = location(asset, "working").read_bytes()
+            uploaded = await client.post("/upload/image", files={"image": (f"studio-{job.id}.png", data, "image/png")},
+                                         data={"type": "input", "overwrite": "false"})
             uploaded.raise_for_status()
             item = uploaded.json()
-            graph[INPUT_NODES[job.operation]]["inputs"][input_field(job.operation)] = "/".join(filter(None, [item.get("subfolder"), item["name"]]))
+            graph[INPUT_NODES[job.operation]]["inputs"]["image"] = "/".join(filter(None, [item.get("subfolder"), item["name"]]))
     except Exception as error:
         if isinstance(error, httpx.TransportError) or (isinstance(error, httpx.HTTPStatusError) and error.response.status_code >= 500):
             update(job.id, status="queued", comfy_node=None, comfy_url=None, progress="Upload non disponibile, in attesa di un nodo", error="")
             return True
-        detail = str(error) if job.operation == "video_upscale" and isinstance(error, ValueError) else type(error).__name__
-        update(job.id, status="failed", error=f"Upload fallito: {detail}")
+        update(job.id, status="failed", error=f"Upload fallito: {type(error).__name__}")
         return
     update(job.id, workflow=graph, workflow_hash=hashlib.sha256(json.dumps(graph, sort_keys=True).encode()).hexdigest(), progress="Invio a ComfyUI")
     try:
@@ -147,7 +134,7 @@ async def monitor(client, job):
 
 def output_files(history, operation):
     output = history.get("outputs", {}).get(OUTPUT_NODES[operation], {})
-    if operation not in VIDEO_OUTPUTS:
+    if operation != "img2video":
         return output.get("images", [])
     for key in ("video", "videos", "gifs", "images"):
         files = [item for item in output.get(key, []) if isinstance(item, dict)
@@ -185,7 +172,7 @@ async def monitor_history(client, job):
                     update(job.id, status="failed", error=message[:2000] or "Errore ComfyUI")
                     return
                 if status.get("completed"):
-                    is_video = job.operation in VIDEO_OUTPUTS
+                    is_video = job.operation == "img2video"
                     outputs = output_files(history, job.operation)
                     if not outputs:
                         update(job.id, status="failed", error="Il workflow non ha restituito un MP4" if is_video else "Il workflow non ha restituito immagini")
@@ -215,10 +202,6 @@ async def monitor_history(client, job):
 
 
 def save_video(data, filename, job, output_key):
-    if job.operation == "video_extend":
-        with session() as database:
-            source = location(database.get(Asset, job.input_id))
-        data = join_extension(source, data, job.settings.get("extension_context_frames", EXTEND_CONTEXT))
     with session() as database:
         store_video(database, data, filename, job, output_key)
 

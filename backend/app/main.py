@@ -102,10 +102,9 @@ def set_session_cookies(response, value):
 @app.get("/api/session")
 def user(value=Depends(auth.session_authenticated)):
     with session() as database:
-        operations = set().union(*(node["operations"] for node in current_nodes(database).values()))
+        img2video = any("img2video" in node["operations"] for node in current_nodes(database).values())
     return {**value, "development": not PRODUCTION,
-            "img2video": "img2video" in operations,
-            "video_upscale": "upscale" in operations,
+            "img2video": img2video,
             "prompt_assistant": ollama.configured()}
 
 
