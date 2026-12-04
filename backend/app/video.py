@@ -2,6 +2,7 @@ import json
 import subprocess
 from fractions import Fraction
 from pathlib import Path
+from statistics import mean, pstdev
 from tempfile import TemporaryDirectory
 
 from .config import DATA
@@ -11,6 +12,9 @@ from .workflows import EXTEND_CONTEXT, EXTEND_FPS, EXTEND_FRAMES
 MP4_INPUT = ["-protocol_whitelist", "file", "-f", "mov", "-threads", "1"]
 MP4_OUTPUT = ["-c:v", "libx264", "-threads", "2", "-pix_fmt", "yuv420p", "-movflags", "+faststart"]
 MAX_UPSCALE_BATCH_PIXELS = 250_000_000
+TAIL = f"reverse,fps={EXTEND_FPS},trim=end_frame={EXTEND_CONTEXT},reverse"
+COLOR_OUTPUT = "out_color_matrix=bt709:out_range=tv"
+COLOR_TAGS = ["-colorspace", "bt709", "-color_range", "tv"]
 
 
 def ffmpeg(*args, timeout):
@@ -38,7 +42,7 @@ def validate_upscale_source(path, factor):
 
 
 def fit(width, height):
-    return (f"scale={width}:{height}:force_original_aspect_ratio=decrease:force_divisible_by=2,"
+    return (f"scale={width}:{height}:flags=lanczos:force_original_aspect_ratio=decrease:force_divisible_by=2,"
             f"pad={width}:{height}:(ow-iw)/2:(oh-ih)/2,setsar=1")
 
 
@@ -46,11 +50,36 @@ def extension_context(source, width, height):
     with TemporaryDirectory(dir=DATA) as temporary:
         context = Path(temporary) / "context.mp4"
         ffmpeg(*MP4_INPUT, "-sseof", "-2", "-i", str(source), "-map", "0:v:0", "-an", "-vf",
-               f"{fit(width, height)},reverse,fps={EXTEND_FPS},trim=end_frame={EXTEND_CONTEXT},reverse",
-               *MP4_OUTPUT, str(context), timeout=30)
+                   f"{TAIL},scale=iw:ih:{COLOR_OUTPUT},{fit(width, height)}",
+                   *MP4_OUTPUT, *COLOR_TAGS, str(context), timeout=30)
         if int(video_info(context, count=True)["nb_read_frames"]) != EXTEND_CONTEXT:
             raise ValueError("Video troppo breve per estrarre il contesto")
         return context.read_bytes()
+
+
+def color_sample(path, filters, tail=False):
+    seek = ("-sseof", "-2") if tail else ()
+    data = ffmpeg(*MP4_INPUT, *seek, "-i", str(path), "-map", "0:v:0", "-an", "-vf",
+                  f"{filters},scale=64:64:{COLOR_OUTPUT},format=yuv444p",
+                  "-frames:v", str(EXTEND_CONTEXT), "-f", "rawvideo", "pipe:1", timeout=30)
+    plane = 64 * 64
+    stride = 3 * plane
+    return [b"".join(data[start + offset:start + offset + plane] for start in range(0, len(data), stride))
+            for offset in range(0, stride, plane)]
+
+
+def extension_color_filter(source, segment, width, height, segment_fps):
+    reference = color_sample(source, f"{TAIL},scale=iw:ih:{COLOR_OUTPUT},{fit(width, height)}", tail=True)
+    generated = color_sample(segment, f"fps={EXTEND_FPS}:round=up" if segment_fps != EXTEND_FPS else "null")
+    if not all(reference + generated):
+        return "null"
+    expressions = []
+    for channel, target, sample, limit in zip("yuv", reference, generated, (48, 32, 32)):
+        center = mean(sample)
+        gain = min(1.25, max(0.8, pstdev(target) / max(pstdev(sample), 1))) if channel == "y" else 1
+        offset = min(limit, max(-limit, mean(target) - center))
+        expressions.append(f"{channel}='clip((val-{center:.4f})*{gain:.4f}+{center + offset:.4f},16,{235 if channel == 'y' else 240})'")
+    return "lutyuv=" + ":".join(expressions)
 
 
 def join_extension(source, data):
@@ -58,18 +87,30 @@ def join_extension(source, data):
         segment = Path(temporary) / "segment.mp4"
         output = Path(temporary) / "extended.mp4"
         segment.write_bytes(data)
-        if int(video_info(segment, count=True)["nb_read_frames"]) < EXTEND_CONTEXT + EXTEND_FRAMES:
+        generated = video_info(segment, count=True)
+        segment_fps = Fraction(generated["avg_frame_rate"])
+        if segment_fps not in (EXTEND_FPS, 2 * EXTEND_FPS):
+            raise ValueError("FPS della continuazione non supportati")
+        multiplier = int(segment_fps / EXTEND_FPS)
+        start, end = EXTEND_CONTEXT * multiplier, (EXTEND_CONTEXT + EXTEND_FRAMES) * multiplier
+        if int(generated["nb_read_frames"]) < end:
             raise ValueError("ComfyUI ha restituito una continuazione troppo breve")
         info = video_info(source)
         width, height = (info[key] + info[key] % 2 for key in ("width", "height"))
         fps = min(Fraction(info["avg_frame_rate"]), Fraction(60))
-        filters = (f"[0:v:0]{fit(width, height)},fps={fps},setpts=PTS-STARTPTS[original];"
-                   f"[1:v:0]trim=start_frame={EXTEND_CONTEXT}:end_frame={EXTEND_CONTEXT + EXTEND_FRAMES},"
-                   f"setpts=N/({EXTEND_FPS}*TB),{fit(width, height)},fps={fps}[extension];"
+        generated_width, generated_height = generated["width"], generated["height"]
+        color_filter = extension_color_filter(source, segment, generated_width, generated_height, segment_fps)
+        scale = min(generated_width / info["width"], generated_height / info["height"])
+        crop_width, crop_height = (max(2, int(info[key] * scale + 1e-6) // 2 * 2) for key in ("width", "height"))
+        normalize = f"scale=iw:ih:{COLOR_OUTPUT},format=yuv444p"
+        filters = (f"[0:v:0]scale=iw:ih:{COLOR_OUTPUT},{fit(width, height)},format=yuv420p,fps={fps},setpts=PTS-STARTPTS[original];"
+               f"[1:v:0]trim=start_frame={start}:end_frame={end},setpts=PTS-STARTPTS,"
+               f"{normalize},{color_filter},crop={crop_width}:{crop_height},scale={width}:{height}:flags=lanczos,"
+               f"setsar=1,format=yuv420p,fps={fps}[extension];"
                    "[original][extension]concat=n=2:v=1:a=0[video]")
         ffmpeg(*MP4_INPUT, "-i", str(source), *MP4_INPUT, "-i", str(segment), "-filter_complex", filters,
                "-map", "[video]", "-map", "0:a:0?", "-af", "apad", "-c:a", "aac", "-shortest",
-               *MP4_OUTPUT, "-fs", str(MAX_VIDEO_BYTES + 1), str(output), timeout=300)
+               *MP4_OUTPUT, *COLOR_TAGS, "-fs", str(MAX_VIDEO_BYTES + 1), str(output), timeout=300)
         if output.stat().st_size >= MAX_VIDEO_BYTES:
             raise ValueError("Video esteso troppo grande")
         return output.read_bytes()

@@ -32,6 +32,11 @@ def input_field(operation):
     return "file" if operation in VIDEO_INPUTS else "image"
 
 
+def extension_dimensions(width, height):
+    scale = min(1, 1024 / max(width, height))
+    return tuple(max(256, round(side * scale / 16) * 16) for side in (width, height))
+
+
 def seed_input(operation):
     return SEED_INPUTS.get(operation, ("13", "noise_seed"))
 
@@ -96,11 +101,16 @@ def build(operation, settings, instruction, template=None):
         return prompt, settings, hashlib.sha256(json.dumps(prompt, sort_keys=True).encode()).hexdigest()
     if operation == "video_extend":
         prompt, settings, _ = build("img2video", {
-            **settings, "video_duration": 5, "video_fps": EXTEND_FPS, "video_interpolation": False,
+            **settings, "video_duration": 5, "video_fps": EXTEND_FPS,
         }, instruction, template)
         prompt["97"] = {"class_type": "LoadVideo", "inputs": {"file": "__STUDIO_INPUT__"}}
         prompt["167"] = {"class_type": "GetVideoComponents", "inputs": {"video": ["97", 0]}}
-        prompt["129:98"]["inputs"].update(start_image=["167", 0], length=EXTEND_CONTEXT + EXTEND_FRAMES)
+        length = EXTEND_CONTEXT + EXTEND_FRAMES
+        if settings["video_interpolation"]:
+            prompt["165"]["inputs"]["images"] = ["129:87", 0]
+            del prompt["129:94"]
+            length += 4
+        prompt["129:98"]["inputs"].update(start_image=["167", 0], length=length)
         for node_id in ("129:161", "129:162", "129:163"):
             del prompt[node_id]
         prompt["108"]["inputs"]["filename_prefix"] = "video/Studio-Wan-Extend"

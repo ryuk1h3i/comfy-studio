@@ -5,7 +5,7 @@ from fastapi import HTTPException
 from .config import COMFYUI_NODES, DEFAULTS
 from .connections import current_nodes
 from .db import Asset, Job, Prompt, Settings, now
-from .workflows import INPUT_NODES, VIDEO_INPUTS, VIDEO_OUTPUTS, build, input_field, new_seed, seed_input, validate_settings
+from .workflows import INPUT_NODES, VIDEO_INPUTS, VIDEO_OUTPUTS, build, extension_dimensions, input_field, new_seed, seed_input, validate_settings
 
 UPSCALES = {"upscale", "video_upscale"}
 VIDEO_CAPABILITIES = {"img2video": "img2video", "video_extend": "img2video", "video_upscale": "upscale"}
@@ -83,9 +83,8 @@ def enqueue(database, payload):
                 parent = database.get(Asset, source.input_id) if source.input_id else None
                 source = database.get(Job, parent.job_id) if parent and parent.job_id else None
             instruction = instruction or (source.instruction if source else "") or "Continue the same shot and motion."
-            settings.update(video_width=max(256, min(1024, round(asset.width / 16) * 16)),
-                            video_height=max(256, min(1024, round(asset.height / 16) * 16)),
-                            seed=new_seed(settings.get("seed", 0)))
+            width, height = extension_dimensions(asset.width, asset.height)
+            settings.update(video_width=width, video_height=height, seed=new_seed(settings.get("seed", 0)))
     if operation not in UPSCALES and not instruction:
         raise HTTPException(400, "Scrivi un prompt")
     if operation in UPSCALES:

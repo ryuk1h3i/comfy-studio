@@ -1,7 +1,7 @@
 import copy
 import pytest
 from app.config import DEFAULTS
-from app.workflows import build, new_seed, validate_settings
+from app.workflows import build, extension_dimensions, new_seed, validate_settings
 
 
 @pytest.mark.parametrize("operation", ["create", "edit", "upscale"])
@@ -64,18 +64,27 @@ def test_invalid_video_settings_are_rejected(key, value):
         validate_settings({**DEFAULTS, key: value})
 
 
-def test_video_extension_reuses_wan_with_a_video_prefix():
+@pytest.mark.parametrize("interpolate", [False, True])
+def test_video_extension_reuses_wan_with_a_video_prefix(interpolate):
     original, _, _ = build("img2video", DEFAULTS, "Continue")
-    graph, snapshot, _ = build("video_extend", DEFAULTS, "Continue")
+    graph, snapshot, _ = build("video_extend", {**DEFAULTS, "video_interpolation": interpolate}, "Continue")
     assert graph["97"] == {"class_type": "LoadVideo", "inputs": {"file": "__STUDIO_INPUT__"}}
     assert graph["167"]["inputs"]["video"] == ["97", 0]
     assert graph["129:98"]["inputs"]["start_image"] == ["167", 0]
-    assert graph["129:98"]["inputs"]["length"] == 89
-    assert graph["168"]["inputs"]["fps"] == 16
-    assert not snapshot["video_interpolation"]
+    assert graph["129:98"]["inputs"]["length"] == (93 if interpolate else 89)
+    assert graph["168"]["inputs"]["fps"] == (32 if interpolate else 16)
+    assert snapshot["video_interpolation"] is interpolate
+    if interpolate:
+        assert graph["165"]["inputs"]["images"] == ["129:87", 0]
     for node in ("129:90", "129:95", "129:96", "129:101", "129:102"):
         assert graph[node] == original[node]
     assert all(value[0] in graph for node in graph.values() for value in node["inputs"].values() if isinstance(value, list))
+
+
+def test_extension_dimensions_scale_both_sides_together():
+    assert extension_dimensions(480, 640) == (480, 640)
+    assert extension_dimensions(960, 1280) == (768, 1024)
+    assert extension_dimensions(1920, 1080) == (1024, 576)
 
 
 def test_video_upscale_reuses_seedvr_without_interpolation():
