@@ -62,3 +62,17 @@ def test_video_settings_control_wan_and_output(interpolate):
 def test_invalid_video_settings_are_rejected(key, value):
     with pytest.raises(ValueError, match="Video:"):
         validate_settings({**DEFAULTS, key: value})
+
+
+def test_video_extension_reuses_wan_with_a_video_prefix():
+    original, _, _ = build("img2video", DEFAULTS, "Continue")
+    graph, snapshot, _ = build("video_extend", DEFAULTS, "Continue")
+    assert graph["97"] == {"class_type": "LoadVideo", "inputs": {"file": "__STUDIO_INPUT__"}}
+    assert graph["167"]["inputs"]["video"] == ["97", 0]
+    assert graph["129:98"]["inputs"]["start_image"] == ["167", 0]
+    assert graph["129:98"]["inputs"]["length"] == 89
+    assert graph["168"]["inputs"]["fps"] == 16
+    assert not snapshot["video_interpolation"]
+    for node in ("129:90", "129:95", "129:96", "129:101", "129:102"):
+        assert graph[node] == original[node]
+    assert all(value[0] in graph for node in graph.values() for value in node["inputs"].values() if isinstance(value, list))

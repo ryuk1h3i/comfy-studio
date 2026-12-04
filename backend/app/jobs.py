@@ -5,7 +5,7 @@ from fastapi import HTTPException
 from .config import COMFYUI_NODES, DEFAULTS
 from .connections import current_nodes
 from .db import Asset, Job, Prompt, Settings, now
-from .workflows import INPUT_NODES, build, new_seed, seed_input, validate_settings
+from .workflows import INPUT_NODES, VIDEO_OUTPUTS, build, input_field, new_seed, seed_input, validate_settings
 
 
 def current_settings(database):
@@ -23,7 +23,7 @@ def enqueue(database, payload):
     settings = validate_settings(settings)
     asset = database.get(Asset, payload.input_id) if payload.input_id else None
     if payload.input_id and (not asset or asset.deleted):
-        raise HTTPException(404, "Immagine non disponibile")
+        raise HTTPException(404, "File non disponibile")
     source = database.get(Job, asset.job_id) if asset and asset.job_id else None
     instruction, addition = payload.instruction.strip(), payload.instruction.strip()
     prompt_id, version = None, None
@@ -46,24 +46,34 @@ def enqueue(database, payload):
         settings = validate_settings(settings)
     if payload.action == "normal" and operation != "upscale":
         selected_id = payload.prompt_id
-        if not selected_id and payload.use_active and operation != "img2video":
+        if not selected_id and payload.use_active and operation not in VIDEO_OUTPUTS:
             selected_id = settings.get("quick_slots", {}).get(settings.get("active_slot", "0"))
         if selected_id:
             preset = database.get(Prompt, selected_id)
             if not preset or preset.archived:
                 raise HTTPException(404, "Prompt non disponibile")
-            if preset.media_type != ("video" if operation == "img2video" else "image"):
+            if preset.media_type != ("video" if operation in VIDEO_OUTPUTS else "image"):
                 raise HTTPException(400, "Tipo di prompt non compatibile")
             prompt_id, version = preset.id, preset.version
             instruction = "\n\n".join(part for part in (preset.text, instruction) if part)
-    if asset and (asset.deleted or asset.media_type != "image"):
-        raise HTTPException(400, "Seleziona un'immagine disponibile")
-    if operation == "img2video" and not any(operation in node["operations"] for node in current_nodes(database, COMFYUI_NODES).values()):
+    input_type = "video" if operation == "video_extend" else "image"
+    input_hint = "un video disponibile" if input_type == "video" else "un'immagine disponibile"
+    if asset and (asset.deleted or asset.media_type != input_type):
+        raise HTTPException(400, f"Seleziona {input_hint}")
+    if operation in VIDEO_OUTPUTS and not any("img2video" in node["operations"] for node in current_nodes(database, COMFYUI_NODES).values()):
         raise HTTPException(503, "Nessun nodo ComfyUI configurato per generare video")
     if operation != "create" and not asset:
-        raise HTTPException(400, "Seleziona un'immagine")
+        raise HTTPException(400, f"Seleziona {input_hint}")
     if operation == "create" and asset:
         raise HTTPException(400, "Create non usa immagini di ingresso")
+    if operation == "video_extend":
+        if not 1 <= (asset.duration_seconds or 0) <= 595:
+            raise HTTPException(400, "Il video da estendere deve durare da 1 a 595 secondi")
+        if payload.action == "normal":
+            instruction = instruction or (source.instruction if source else "") or "Continue the same shot and motion."
+            settings.update(video_width=max(256, min(1024, round(asset.width / 16) * 16)),
+                            video_height=max(256, min(1024, round(asset.height / 16) * 16)),
+                            seed=new_seed(settings.get("seed", 0)))
     if operation != "upscale" and not instruction:
         raise HTTPException(400, "Scrivi un prompt")
     if operation == "upscale":
@@ -75,7 +85,7 @@ def enqueue(database, payload):
         seed_node, seed_key = seed_input(operation)
         graph[seed_node]["inputs"][seed_key] = settings["seed"]
         if asset:
-            graph[INPUT_NODES[operation]]["inputs"]["image"] = "__STUDIO_INPUT__"
+            graph[INPUT_NODES[operation]]["inputs"][input_field(operation)] = "__STUDIO_INPUT__"
         digest = hashlib.sha256(json.dumps(graph, sort_keys=True).encode()).hexdigest()
     else:
         graph, snapshot, digest = build(operation, settings, instruction)
@@ -96,7 +106,8 @@ def claim(database, available=None):
     blocked = {identity or "default" for identity, _ in active}
     blocked_urls = {url for _, url in active if url}
     nodes = current_nodes(database, COMFYUI_NODES)
-    eligible = {identity: node["operations"] for identity, node in nodes.items()
+    eligible = {identity: node["operations"] | ({"video_extend"} if "img2video" in node["operations"] else set())
+                for identity, node in nodes.items()
                 if identity not in blocked and node.get("url") not in blocked_urls
                 and (available is None or identity in available)
                 and (not isinstance(available, dict) or node.get("url") == available[identity])}

@@ -16,7 +16,8 @@ export function Composer({ operation, asset, prompt, inputIds, onQueued, action 
   const [batchIds] = useState(inputIds)
   const submitted = useRef(new Set<string>())
   const [queuedCount, setQueuedCount] = useState(0)
-  const mediaType = operation === 'img2video' ? 'video' : 'image'
+  const extending = operation === 'video_extend'
+  const mediaType = operation === 'img2video' || extending ? 'video' : 'image'
   const presets = useQuery({ queryKey: ['prompts', 'composer', mediaType], queryFn: () => api<Page<Preset>>(`/prompts?limit=100&media_type=${mediaType}`) })
   const settings = useQuery({ queryKey: ['settings'], queryFn: () => api<Settings>('/settings') })
   const choices = presets.data?.items || []
@@ -35,7 +36,7 @@ export function Composer({ operation, asset, prompt, inputIds, onQueued, action 
   const promptIds = action === 'normal' && operation !== 'upscale' && selected.length ? selected : [null]
   const jobCount = (batchIds?.length ?? 1) * promptIds.length
   function selectPrompts(identities: string[]) { initialized.current = true; setSelected(identities) }
-  const title = action === 'repeat' ? 'Rigenera' : action === 'vary' ? 'Variazione' : operation === 'img2video' ? 'Genera video' : operation === 'upscale' ? 'Upscale' : operation === 'edit' ? 'Modifica immagine' : 'Crea immagine'
+  const title = action === 'repeat' ? 'Rigenera' : action === 'vary' ? 'Variazione' : extending ? 'Estendi video di 5 s' : operation === 'img2video' ? 'Genera video' : operation === 'upscale' ? 'Upscale' : operation === 'edit' ? 'Modifica immagine' : 'Crea immagine'
   async function submit() {
     if (busy) return
     setBusy(true); setError('')
@@ -61,7 +62,7 @@ export function Composer({ operation, asset, prompt, inputIds, onQueued, action 
     {operation !== 'create' && !input && !batchIds && <UploadPanel compact onUploaded={setInput} />}
     {multiplePrompts ? <fieldset className="prompt-picker"><legend>Prompt salvati ({selected.length})</legend><div className="prompt-picker-list">{available.map(preset => <label className="check-label" key={preset.id}><input type="checkbox" checked={selected.includes(preset.id)} onChange={event => selectPrompts(event.target.checked ? [...selected, preset.id] : selected.filter(identity => identity !== preset.id))} /><span>{preset.title}</span></label>)}</div><ErrorBox error={presets.error} /></fieldset> : action === 'normal' && operation !== 'upscale' && <label>Prompt salvato<select value={selected[0] || ''} onChange={event => selectPrompts(event.target.value ? [event.target.value] : [])}><option value="">Nessuno</option>{available.map(preset => <option key={preset.id} value={preset.id}>{preset.title}</option>)}</select></label>}
     {action === 'normal' && selected.map(identity => { const preset = available.find(item => item.id === identity); return preset && <div className="prompt-preview" key={identity}>{selected.length > 1 && <strong>{preset.title}<br /></strong>}{preset.text}</div> })}
-    {operation !== 'upscale' && action !== 'repeat' && <label>{action === 'vary' ? 'Nuova istruzione' : selected.length ? 'Istruzione aggiuntiva' : 'Prompt'}<textarea rows={6} value={instruction} onChange={event => setInstruction(event.target.value)} required={!selected.length} maxLength={12000} autoFocus /></label>}
+    {operation !== 'upscale' && action !== 'repeat' && <label>{action === 'vary' ? 'Nuova istruzione' : selected.length ? 'Istruzione aggiuntiva' : extending ? 'Prompt di continuazione (facoltativo)' : 'Prompt'}<textarea rows={6} value={instruction} onChange={event => setInstruction(event.target.value)} required={!extending && !selected.length} maxLength={12000} autoFocus /></label>}
     {operation === 'upscale' && action !== 'repeat' && <label>Fattore upscale<select value={factor ?? ''} onChange={event => setFactor(event.target.value ? Number(event.target.value) : undefined)}><option value="">Usa fattore salvato</option>{[1, 1.5, 2, 2.5, 3, 3.5, 4].map(value => <option key={value} value={value}>{value}x</option>)}</select></label>}
     </fieldset>
     {jobCount > 1 && <strong>{jobCount} lavori{queuedCount > 0 ? `, ${queuedCount} accodati` : ''}</strong>}

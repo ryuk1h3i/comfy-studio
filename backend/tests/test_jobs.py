@@ -1,4 +1,6 @@
 import uuid
+import pytest
+from fastapi import HTTPException
 from app.config import DEFAULTS
 from app.db import Asset, Job, Prompt, initialize, session
 from app.jobs import claim, enqueue
@@ -62,3 +64,36 @@ def test_video_job_loads_wan_workflow_and_uses_compatible_node(monkeypatch):
         assert photo is None or photo.operation == "edit"
         assert job.status == "queued"
         assert claim(database, {"wan"}).comfy_node == "wan"
+
+
+def test_video_extension_accepts_video_and_keeps_parent_on_repeat(monkeypatch):
+    monkeypatch.setattr("app.jobs.COMFYUI_NODES", {"images": {"operations": {"create"}}, "extend-wan": {"operations": {"img2video"}}})
+    initialize()
+    with session() as database:
+        photo = Asset(kind="original", name="start.png", checksum="extend-image", width=480, height=640, mime="image/png", extension="png")
+        database.add(photo)
+        database.flush()
+        parent = enqueue(database, JobInput(token=uuid.uuid4().hex, operation="img2video", input_id=photo.id, instruction="Camera moves forward"))
+        parent.status = "succeeded"
+        source = Asset(kind="edit", name="start.mp4", checksum="extend-video", width=480, height=640,
+                       mime="video/mp4", extension="mp4", media_type="video", duration_seconds=5, job_id=parent.id, root_id=photo.id)
+        database.add(source)
+        database.flush()
+        with pytest.raises(HTTPException, match="video disponibile"):
+            enqueue(database, JobInput(token=uuid.uuid4().hex, operation="video_extend", input_id=photo.id))
+        job = enqueue(database, JobInput(token=uuid.uuid4().hex, operation="video_extend", input_id=source.id))
+        assert job.instruction == parent.instruction
+        assert job.input_id == source.id and job.root_id == photo.id
+        claim(database, {"images"})
+        assert job.status == "queued"
+        assert claim(database, {"extend-wan"}).id == job.id
+        job.workflow["97"]["inputs"]["file"] = "uploaded-context.mp4"
+        output = Asset(kind="edit", name="extended.mp4", checksum="extended-video", width=480, height=640,
+                       mime="video/mp4", extension="mp4", media_type="video", duration_seconds=10, job_id=job.id, root_id=photo.id)
+        database.add(output)
+        database.flush()
+        repeated = enqueue(database, JobInput(token=uuid.uuid4().hex, input_id=output.id, action="repeat"))
+        assert repeated.operation == "video_extend" and repeated.input_id == source.id
+        assert repeated.workflow["97"]["inputs"]["file"] == "__STUDIO_INPUT__"
+        chained = enqueue(database, JobInput(token=uuid.uuid4().hex, operation="video_extend", input_id=output.id))
+        assert chained.input_id == output.id

@@ -18,7 +18,8 @@ from .connections import current_nodes
 from .db import Asset, Job, JobTiming, engine, initialize, now, session
 from .jobs import claim
 from .storage import MAX_VIDEO_BYTES, location, store, store_video
-from .workflows import INPUT_NODES, OUTPUT_NODES
+from .video import extension_context, join_extension
+from .workflows import INPUT_NODES, OUTPUT_NODES, VIDEO_OUTPUTS, input_field
 
 LOGGER = logging.getLogger("studio.worker")
 UPLOAD_BACKOFF = 15
@@ -62,14 +63,21 @@ async def execute(client, job):
     graph = copy.deepcopy(job.workflow)
     try:
         if job.input_id:
+            extending = job.operation == "video_extend"
             with session() as database:
                 asset = database.get(Asset, job.input_id)
-                data = location(asset, "working").read_bytes()
-            uploaded = await client.post("/upload/image", files={"image": (f"studio-{job.id}.png", data, "image/png")},
+                path = location(asset, "original" if extending else "working")
+            if extending:
+                data = await asyncio.to_thread(extension_context, path, job.settings["video_width"], job.settings["video_height"])
+                extension, mime = "mp4", "video/mp4"
+            else:
+                data = path.read_bytes()
+                extension, mime = "png", "image/png"
+            uploaded = await client.post("/upload/image", files={"image": (f"studio-{job.id}.{extension}", data, mime)},
                                          data={"type": "input", "overwrite": "false"})
             uploaded.raise_for_status()
             item = uploaded.json()
-            graph[INPUT_NODES[job.operation]]["inputs"]["image"] = "/".join(filter(None, [item.get("subfolder"), item["name"]]))
+            graph[INPUT_NODES[job.operation]]["inputs"][input_field(job.operation)] = "/".join(filter(None, [item.get("subfolder"), item["name"]]))
     except Exception as error:
         if isinstance(error, httpx.TransportError) or (isinstance(error, httpx.HTTPStatusError) and error.response.status_code >= 500):
             update(job.id, status="queued", comfy_node=None, comfy_url=None, progress="Upload non disponibile, in attesa di un nodo", error="")
@@ -134,7 +142,7 @@ async def monitor(client, job):
 
 def output_files(history, operation):
     output = history.get("outputs", {}).get(OUTPUT_NODES[operation], {})
-    if operation != "img2video":
+    if operation not in VIDEO_OUTPUTS:
         return output.get("images", [])
     for key in ("video", "videos", "gifs", "images"):
         files = [item for item in output.get(key, []) if isinstance(item, dict)
@@ -172,7 +180,7 @@ async def monitor_history(client, job):
                     update(job.id, status="failed", error=message[:2000] or "Errore ComfyUI")
                     return
                 if status.get("completed"):
-                    is_video = job.operation == "img2video"
+                    is_video = job.operation in VIDEO_OUTPUTS
                     outputs = output_files(history, job.operation)
                     if not outputs:
                         update(job.id, status="failed", error="Il workflow non ha restituito un MP4" if is_video else "Il workflow non ha restituito immagini")
@@ -202,6 +210,10 @@ async def monitor_history(client, job):
 
 
 def save_video(data, filename, job, output_key):
+    if job.operation == "video_extend":
+        with session() as database:
+            source = location(database.get(Asset, job.input_id))
+        data = join_extension(source, data)
     with session() as database:
         store_video(database, data, filename, job, output_key)
 

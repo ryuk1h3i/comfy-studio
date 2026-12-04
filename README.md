@@ -89,6 +89,8 @@ Su ogni nodo Flux installare gli stessi modelli, pesi LoRA e versioni dei compon
 
 In **Impostazioni > Video** scegliere durata (1-10 secondi), larghezza e altezza (256-1024 pixel, multipli di 16), FPS di generazione e interpolazione RIFE 2x. I valori iniziali sono 480 x 640, 5 secondi e 16 FPS di generazione (32 FPS in uscita con RIFE). Le modifiche si applicano ai nuovi job; quelli gia accodati e le rigenerazioni conservano il workflow originale. Risoluzione, durata e FPS piu alti aumentano il carico GPU.
 
+Nel dettaglio di un video, **Estendi +5 s** accoda una continuazione. Il prompt e facoltativo: se omesso, viene riutilizzato quello del video sorgente. Il nuovo MP4 resta separato dall'originale e puo essere esteso di nuovo (5 → 10 → 15 → 20 secondi). Il workflow riusa i modelli Wan I2V e richiede i nodi ComfyUI `LoadVideo` e `GetVideoComponents` sul nodo abilitato a `img2video`. I nove fotogrammi finali, campionati a 16 FPS, guidano la continuazione; la fluidita del raccordo dipende dal movimento e dal modello. L'eventuale audio originale viene mantenuto, con silenzio per il tratto aggiunto.
+
 Con Immich ML configurato, i nuovi video vengono analizzati partendo dalla copertina (primo fotogramma). Nel dettaglio **Tag e persone** si possono confermare o aggiungere tag e correggere le assegnazioni dei volti rilevati. I soggetti visibili solo piu avanti nella clip non vengono rilevati. Per i video gia salvati usare **Analizza** nel dettaglio o **Impostazioni > Analisi > Riesegui scansione completa**.
 
 ### Assistente Ollama

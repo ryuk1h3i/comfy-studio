@@ -15,6 +15,17 @@ TEMPLATES = {
 INPUT_NODES = {"edit": "4", "upscale": "1", "img2video": "97"}
 SEED_INPUTS = {"upscale": ("66:54", "seed"), "img2video": ("129:86", "noise_seed")}
 OUTPUT_NODES = {"create": "19", "edit": "19", "upscale": "9", "img2video": "108"}
+EXTEND_FPS = 16
+EXTEND_CONTEXT = 9
+EXTEND_FRAMES = 5 * EXTEND_FPS
+INPUT_NODES["video_extend"] = "97"
+SEED_INPUTS["video_extend"] = SEED_INPUTS["img2video"]
+OUTPUT_NODES["video_extend"] = OUTPUT_NODES["img2video"]
+VIDEO_OUTPUTS = frozenset({"img2video", "video_extend"})
+
+
+def input_field(operation):
+    return "file" if operation == "video_extend" else "image"
 
 
 def seed_input(operation):
@@ -64,6 +75,17 @@ def new_seed(previous):
 
 
 def build(operation, settings, instruction, template=None):
+    if operation == "video_extend":
+        prompt, settings, _ = build("img2video", {
+            **settings, "video_duration": 5, "video_fps": EXTEND_FPS, "video_interpolation": False,
+        }, instruction, template)
+        prompt["97"] = {"class_type": "LoadVideo", "inputs": {"file": "__STUDIO_INPUT__"}}
+        prompt["167"] = {"class_type": "GetVideoComponents", "inputs": {"video": ["97", 0]}}
+        prompt["129:98"]["inputs"].update(start_image=["167", 0], length=EXTEND_CONTEXT + EXTEND_FRAMES)
+        for node_id in ("129:161", "129:162", "129:163"):
+            del prompt[node_id]
+        prompt["108"]["inputs"]["filename_prefix"] = "video/Studio-Wan-Extend"
+        return prompt, settings, hashlib.sha256(json.dumps(prompt, sort_keys=True).encode()).hexdigest()
     key = operation
     prompt = copy.deepcopy(template) if template is not None else json.loads((WORKFLOWS / TEMPLATES[key]).read_text())
     seed_node, seed_key = seed_input(operation)
