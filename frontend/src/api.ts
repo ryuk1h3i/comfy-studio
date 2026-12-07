@@ -26,8 +26,8 @@ export interface Asset {
   tags?: { id: string; name: string; state: string; score: number }[];
   faces?: { id: string; person_id: string | null; locked: boolean; box: Record<string, number> }[]
 }
-export interface Tag { id: string; name: string; description: string; threshold: number; automatic: boolean }
-export interface Person { id: string; name: string; count: number; asset_id: string }
+export interface Tag { id: string; name: string; description: string; threshold: number; automatic: boolean; thumb?: string | null }
+export interface Person { id: string; name: string; count: number; asset_id: string; thumb?: string }
 export interface Page<T> { items: T[]; next: number | null }
 
 let csrf = ''

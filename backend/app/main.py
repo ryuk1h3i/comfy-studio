@@ -576,7 +576,13 @@ async def loras():
 @app.get("/api/tags", dependencies=[Depends(auth.authenticated)])
 def tags():
     with session() as database:
-        return [{key: value for key, value in serialize(row).items() if key != "embedding"} for row in database.scalars(select(Tag).order_by(Tag.name))]
+        latest_image = (select(Asset.id).join(AssetTag, AssetTag.asset_id == Asset.id)
+                        .where(AssetTag.tag_id == Tag.id, AssetTag.state.in_(["accepted", "manual"]),
+                               Asset.kind == "edit", Asset.media_type == "image", Asset.deleted.is_(False))
+                        .order_by(Asset.created.desc(), Asset.id.desc()).limit(1).scalar_subquery())
+        rows = database.execute(select(Tag, latest_image).order_by(Tag.name))
+        return [{**{key: value for key, value in serialize(row).items() if key != "embedding"},
+                 "thumb": f"/api/assets/{asset_id}/file/thumb" if asset_id else None} for row, asset_id in rows]
 
 
 @app.post("/api/tags", dependencies=[Depends(auth.authenticated)])
@@ -622,11 +628,49 @@ def people():
     with session() as database:
         result = []
         for person in sorted(database.scalars(select(Person)), key=lambda row: (row.name.casefold(), row.id)):
-            faces = list(database.scalars(select(Face).where(Face.person_id == person.id)))
+            faces = list(database.scalars(select(Face).join(Asset, Asset.id == Face.asset_id)
+                                          .where(Face.person_id == person.id, Asset.deleted.is_(False))
+                                          .order_by(Asset.created.desc(), Face.id)))
             if faces:
                 result.append({"id": person.id, "name": person.name, "count": len({face.asset_id for face in faces}),
-                               "asset_id": faces[0].asset_id})
+                               "asset_id": faces[0].asset_id, "thumb": f"/api/faces/{faces[0].id}/thumb"})
         return result
+
+
+@app.get("/api/faces/unassigned", dependencies=[Depends(auth.authenticated)])
+def unassigned_faces(offset: int = Query(0, ge=0), limit: int = Query(48, ge=1, le=100)):
+    with session() as database:
+        rows = database.execute(select(Face.id, Asset.id, Asset.name).join(Asset, Asset.id == Face.asset_id)
+                                .where(Face.person_id.is_(None), Asset.deleted.is_(False))
+                                .order_by(Asset.created.desc(), Face.id).offset(offset).limit(limit + 1)).all()
+        return {"items": [{"id": face_id, "asset_id": asset_id, "name": name} for face_id, asset_id, name in rows[:limit]],
+                "next": offset + limit if len(rows) > limit else None}
+
+
+@app.get("/api/faces/{identity}/thumb", dependencies=[Depends(auth.authenticated)])
+def face_thumb(identity: str):
+    with session() as database:
+        face = get(database, Face, identity)
+        asset = get(database, Asset, face.asset_id)
+        if not asset.width or not asset.height:
+            raise HTTPException(404)
+        try:
+            with Image.open(location(asset, "preview")) as image:
+                scale_x, scale_y = image.width / asset.width, image.height / asset.height
+                left, top = face.box["x1"] * scale_x, face.box["y1"] * scale_y
+                right, bottom = face.box["x2"] * scale_x, face.box["y2"] * scale_y
+                if right <= left or bottom <= top:
+                    raise HTTPException(404)
+                side = max(1, min(image.width, image.height, round(max(right - left, bottom - top) * 1.35)))
+                x = max(0, min(image.width - side, round((left + right - side) / 2)))
+                y = max(0, min(image.height - side, round((top + bottom - side) / 2)))
+                crop = image.crop((x, y, x + side, y + side))
+                crop.thumbnail((256, 256))
+                output = io.BytesIO()
+                crop.save(output, "WEBP")
+        except (OSError, KeyError, TypeError, ValueError, OverflowError):
+            raise HTTPException(404) from None
+        return Response(content=output.getvalue(), media_type="image/webp")
 
 
 @app.patch("/api/people/{identity}", dependencies=[Depends(auth.authenticated)])

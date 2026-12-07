@@ -1,11 +1,33 @@
 import { useContext, useState } from 'react'
-import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { useSearchParams } from 'react-router-dom'
-import { Pencil, ScanFace, Tags } from 'lucide-react'
+import { useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query'
+import { Link, useSearchParams } from 'react-router-dom'
+import { ArrowLeft, ArrowUpRight, Pencil, ScanFace, Tags, UserRoundPlus } from 'lucide-react'
 import { api, queryString } from './api'
-import type { Person, Tag } from './api'
+import type { Page, Person, Tag } from './api'
 import { AssetGrid } from './Gallery'
-import { ErrorBox, IconButton, Notice, PersonNameDialog } from './ui'
+import { FaceAssignment, FacePreview } from './FaceAssignment'
+import { Busy, Empty, ErrorBox, IconButton, Notice, PersonNameDialog } from './ui'
+
+type UnassignedFace = { id: string; asset_id: string; name: string }
+
+function UnassignedFaces({ people }: { people: Person[] }) {
+  const [active, setActive] = useState<UnassignedFace | null>(null)
+  const query = useInfiniteQuery({ queryKey: ['unassigned-faces'], initialPageParam: 0,
+    queryFn: ({ pageParam }) => api<Page<UnassignedFace>>(`/faces/unassigned?offset=${pageParam}`),
+    getNextPageParam: page => page.next ?? undefined })
+  const faces = query.data?.pages.flatMap(page => page.items) || []
+  return <>
+    <h2 className="section-heading">Volti non assegnati</h2>
+    <ErrorBox error={query.error} />
+    {query.isPending ? <Busy /> : faces.length ? <div className="collection-grid">{faces.map(face => <div className="collection-tile" key={face.id}>
+      <button type="button" className="face-tile-button" aria-label={`Assegna volto in ${face.name}`} onClick={() => setActive(face)}><FacePreview thumb={`/api/faces/${face.id}/thumb`} /></button>
+      <div className="face-tile-actions"><button type="button" className="secondary" onClick={() => setActive(face)}><UserRoundPlus size={16} />Assegna</button>
+      <Link className="icon-button" to={`/assets/${face.asset_id}`} title={face.name} aria-label={`Apri ${face.name}`}><ArrowUpRight size={17} /></Link></div>
+    </div>)}</div> : !query.error && <Empty title="Nessun volto da assegnare" />}
+    {query.hasNextPage && <button type="button" className="secondary collection-more" disabled={query.isFetchingNextPage} onClick={() => void query.fetchNextPage()}>{query.isFetchingNextPage ? 'Caricamento...' : 'Carica altri volti'}</button>}
+    {active && <FaceAssignment key={active.id} faceId={active.id} assetId={active.asset_id} people={people} close={() => setActive(null)} />}
+  </>
+}
 
 export function Explore() {
   const [params, setParams] = useSearchParams()
@@ -20,8 +42,12 @@ export function Explore() {
   const mediaType = params.get('media_type') || ''
   const person = params.get('person') || 'any'
   const tag = params.get('tag') || 'any'
-  const suggested = params.get('suggested') !== 'false'
+  const suggested = params.get('suggested') === 'true'
   const selectedPerson = people.data?.find(item => item.id === person)
+  const peopleOverview = mode === 'faces' && person === 'any'
+  const unassigned = mode === 'faces' && person === 'unassigned'
+  const tagsOverview = mode === 'tags' && tag === 'any'
+  const selectedTag = tags.data?.find(item => item.id === tag)
   async function renamePerson(name: string) {
     if (!renameTarget) return
     setRenaming(true)
@@ -39,6 +65,12 @@ export function Explore() {
     next.set(key, value)
     setParams(next, { replace: true })
   }
+  function collectionLink(key: string, value?: string) {
+    const next = new URLSearchParams(params)
+    if (value) next.set(key, value)
+    else next.delete(key)
+    return `?${next}`
+  }
   const filters = {
     kind,
     media_type: mediaType || undefined,
@@ -53,20 +85,30 @@ export function Explore() {
         <button type="button" aria-pressed={mode === 'faces'} onClick={() => filter('mode', 'faces')}><ScanFace size={18} />Volti</button>
         <button type="button" aria-pressed={mode === 'tags'} onClick={() => filter('mode', 'tags')}><Tags size={18} />Tag</button>
       </div>
-      {mode === 'faces' ? <label>Persona<select value={person} onChange={event => filter('person', event.target.value)}>
-        <option value="any">Tutti i volti</option><option value="unassigned">Volti non assegnati</option>
-        {people.data?.map(item => <option key={item.id} value={item.id}>{item.name} ({item.count})</option>)}
-      </select></label> : <label>Tag<select value={tag} onChange={event => filter('tag', event.target.value)}>
-        <option value="any">Tutti i tag</option>
-        {tags.data?.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
-      </select></label>}
+      {mode === 'faces' && !peopleOverview && <Link className="secondary" to={collectionLink('person')}><ArrowLeft size={17} />Tutti i volti</Link>}
+      {mode === 'tags' && !tagsOverview && <Link className="secondary" to={collectionLink('tag')}><ArrowLeft size={17} />Tutti i tag</Link>}
       {mode === 'faces' && selectedPerson && <IconButton label="Rinomina persona" disabled={renaming} onClick={() => setRenameTarget(selectedPerson)}><Pencil size={18} /></IconButton>}
-      <label>Origine<select value={kind} onChange={event => filter('kind', event.target.value)}><option value="all">Tutte</option><option value="original">Originali</option><option value="edit">Elaborazioni</option></select></label>
-      <label>Formato<select value={mediaType} onChange={event => filter('media_type', event.target.value)}><option value="">Foto e video</option><option value="image">Foto</option><option value="video">Video</option></select></label>
-      {mode === 'tags' && <label className="check-label"><input type="checkbox" checked={suggested} onChange={event => filter('suggested', String(event.target.checked))} />Includi suggeriti</label>}
+      {!peopleOverview && !tagsOverview && !unassigned && <><label>Origine<select value={kind} onChange={event => filter('kind', event.target.value)}><option value="all">Tutte</option><option value="original">Originali</option><option value="edit">Elaborazioni</option></select></label>
+      <label>Formato<select value={mediaType} onChange={event => filter('media_type', event.target.value)}><option value="">Foto e video</option><option value="image">Foto</option><option value="video">Video</option></select></label></>}
+      {mode === 'tags' && !tagsOverview && <label className="check-label"><input type="checkbox" checked={suggested} onChange={event => filter('suggested', String(event.target.checked))} />Includi suggeriti</label>}
     </div>
     <ErrorBox error={mode === 'faces' ? people.error : tags.error} />
-    <AssetGrid key={queryString(filters)} filters={filters} />
+    {peopleOverview ? <>
+      <div className="section-toolbar"><h2>Persone</h2><Link className="secondary" to={collectionLink('person', 'unassigned')}><ScanFace size={17} />Non assegnati</Link></div>
+      {people.isPending ? <Busy /> : people.data?.length ? <div className="collection-grid">{people.data.map(item => <Link className="collection-tile" key={item.id} to={collectionLink('person', item.id)}>
+        <FacePreview thumb={item.thumb} />
+        <strong>{item.name}</strong><small>{item.count} {item.count === 1 ? 'immagine' : 'immagini'}</small>
+      </Link>)}</div> : !people.error && <Empty title="Nessuna persona" />}
+    </> : tagsOverview ? <>
+      <h2 className="section-heading">Tag</h2>
+      {tags.isPending ? <Busy /> : tags.data?.length ? <div className="collection-grid">{tags.data.map(item => <Link className="collection-tile" key={item.id} to={collectionLink('tag', item.id)}>
+        <div className="collection-preview"><Tags aria-hidden="true" />{item.thumb && <img key={item.thumb} src={item.thumb} alt="" loading="lazy" onError={event => { event.currentTarget.hidden = true }} />}</div>
+        <strong>{item.name}</strong>
+      </Link>)}</div> : !tags.error && <Empty title="Nessun tag" />}
+    </> : unassigned ? <UnassignedFaces people={people.data || []} /> : <>
+      <h2 className="section-heading">{mode === 'tags' ? selectedTag?.name || 'Tag' : selectedPerson?.name || 'Persona'}</h2>
+      <AssetGrid key={queryString(filters)} filters={filters} />
+    </>}
     {renameTarget && <PersonNameDialog initialName={renameTarget.name} people={people.data || []} save={renamePerson} close={() => setRenameTarget(null)} />}
   </>
 }

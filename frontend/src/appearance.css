@@ -79,6 +79,21 @@ dialog:has(.app-menu) { max-width: 380px; }
 .explore-modes { display: flex; flex: 0 0 auto; padding: 3px; border: 1px solid var(--line); border-radius: 5px; }
 .explore-modes button { display: flex; align-items: center; justify-content: center; gap: 6px; min-height: 44px; padding: 8px 14px; border-radius: 3px; }
 .explore-modes button[aria-pressed='true'] { background: var(--light); color: var(--accent); }
+.collection-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 140px), 1fr)); gap: 20px 12px; }
+.collection-tile { display: grid; align-content: start; gap: 4px; min-width: 0; overflow-wrap: anywhere; }
+.collection-preview { position: relative; display: grid; place-items: center; aspect-ratio: 1; overflow: hidden; border-radius: 5px; background: var(--tile); color: var(--muted); }
+.collection-preview img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+.collection-preview img[hidden] { display: none; }
+.collection-tile small { color: var(--muted); }
+.collection-more { margin-top: 16px; }
+.face-tile-button { width: 100%; padding: 0; border-radius: 5px; }
+.face-tile-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }
+.face-row-preview { width: 48px; flex: 0 0 48px; }
+.face-row-label { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.assignment-source { width: 112px; margin-inline: auto; }
+.assignment-options { display: grid; gap: 6px; max-height: 240px; overflow-y: auto; min-width: 0; margin: 0; padding: 4px; border: 0; }
+.assignment-option { display: grid; grid-template-columns: auto 44px minmax(0, 1fr); align-items: center; gap: 8px; min-height: 44px; overflow-wrap: anywhere; }
+.assignment-option input { margin: 0; accent-color: var(--accent); }
 .upload-dropdown { position: relative; }
 .upload-dropdown summary { list-style: none; cursor: pointer; min-height: 44px; width: 44px; padding: 0; }
 .upload-dropdown summary::-webkit-details-marker { display: none; }
@@ -103,6 +118,7 @@ dialog:has(.app-menu) { max-width: 380px; }
 .image-picker-banner > div:first-child { flex: 1; min-width: 0; display: grid; gap: 4px; }
 .image-picker-banner strong { font-size: 13px; }
 .image-picker-banner small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.prompt-selection-bar { position: sticky; top: 74px; z-index: 4; background: var(--paper); flex-wrap: wrap; }
 .composer-fields { display: grid; gap: 18px; border: 0; padding: 0; margin: 0; min-width: 0; }
 .prompt-picker { border: 1px solid var(--line); border-radius: 5px; padding: 10px 12px; margin: 0; min-width: 0; }
 .prompt-picker legend { padding: 0 6px; font-size: 12px; font-weight: 600; }
@@ -165,6 +181,7 @@ dialog:has(.app-menu) { max-width: 380px; }
   .asset-badges { bottom: 5px; left: 5px; right: 5px; }
   .asset-badges span { font-size: 8px; padding: 3px 4px; }
   .selection-bar { padding: 0; margin-bottom: 10px; font-size: 12px; }
+  .prompt-selection-bar { top: calc(48px + env(safe-area-inset-top)); }
   .prompt-row { padding: 14px 0; gap: 8px; }
   .prompt-row-title h2 { font-size: 17px; }
   .prompt-row p { margin: 6px 0 8px; }

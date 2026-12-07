@@ -6,8 +6,9 @@ import PhotoSwipe from 'photoswipe'
 import { ArrowDown, ArrowLeft, ArrowUpRight, Check, ChevronLeft, ChevronRight, Copy, Download, Expand, Eye, Layers, Maximize, RotateCcw, Search, SlidersHorizontal, Sparkles, Star, Trash2, Video, WandSparkles, X } from 'lucide-react'
 import { api, queryString } from './api'
 import type { Asset, Page, Person, StudioSession, Tag } from './api'
-import { Busy, Empty, ErrorBox, IconButton, Modal, Notice, PersonNameDialog, UploadPanel } from './ui'
+import { Busy, Empty, ErrorBox, IconButton, Modal, Notice, UploadPanel } from './ui'
 import { Composer } from './Composer'
+import { FaceAssignment, FacePreview } from './FaceAssignment'
 import { useDetailNavigation } from './useDetailNavigation'
 import './video.css'
 
@@ -52,12 +53,12 @@ export function AssetGrid({ filters, selection, selected, onItems, onOpen }: { f
     const lastRow = rows.at(-1)?.index
     if (lastRow !== undefined && lastRow >= rowCount - 3 && query.hasNextPage && !query.isFetching && !query.isError) query.fetchNextPage()
   }, [rows.at(-1)?.index, rowCount, query.hasNextPage, query.isFetching, query.isError])
-  if (query.error) return <ErrorBox error={query.error} />
+  if (query.error && !query.data) return <ErrorBox error={query.error} />
   if (query.isPending) return <Busy />
   if (!items.length) return <Empty title={filters.media_type === 'video' ? 'Nessun video' : 'Nessuna immagine'} />
   return <div ref={element} className="gallery-grid" style={{ height: virtual.getTotalSize() }}><div className="grid-window">{rows.map(row => <div key={row.key} className="gallery-row" style={{ position: 'absolute', top: 0, width: '100%', transform: `translateY(${row.start - margin}px)`, gridTemplateColumns: `repeat(${columns}, minmax(0, 1fr))`, height: rowHeight }}>{items.slice(row.index * columns, (row.index + 1) * columns).map(asset => <div className="asset-tile" key={asset.id}>
     <Link to={`/assets/${asset.id}`} state={{ assetFilters: key } satisfies AssetNavigationState} className={`asset-image ${selected?.has(asset.id) ? 'selected' : ''}`} onClick={event => { if (onOpen || selection) { event.preventDefault(); (onOpen || selection)?.(asset) } }}><img src={asset.thumb} alt={asset.name} loading="lazy" width={asset.width} height={asset.height} /><span className="asset-badges">{asset.media_type === 'video' ? <span>Video</span> : asset.operation && <span>{asset.operation}</span>}{asset.favorite && <Star size={15} fill="currentColor" />}</span></Link>{selection && <button type="button" className="select-mark" role="checkbox" aria-checked={selected?.has(asset.id) || false} aria-label={`Seleziona ${asset.name}`} title={`Seleziona ${asset.name}`} onClick={() => selection(asset)}>{selected?.has(asset.id) ? <Check size={18} /> : null}</button>}
-  </div>)}</div>)}</div>{query.hasNextPage && <button type="button" className="secondary grid-loading" disabled={query.isFetchingNextPage} onClick={() => query.fetchNextPage()}>{query.isFetchingNextPage ? 'Caricamento...' : 'Carica altre immagini'}</button>}</div>
+  </div>)}</div>)}</div>{query.hasNextPage && <button type="button" className="secondary grid-loading" disabled={query.isFetchingNextPage} onClick={() => query.fetchNextPage()}>{query.isFetchingNextPage ? 'Caricamento...' : query.isFetchNextPageError ? 'Riprova a caricare altre immagini' : 'Carica altre immagini'}</button>}</div>
 }
 
 export function Gallery({ kind }: { kind: 'original' | 'edit' }) {
@@ -81,6 +82,7 @@ export function Gallery({ kind }: { kind: 'original' | 'edit' }) {
   useEffect(() => { const key = `scroll:${kind}`; const position = sessionStorage.getItem(key); if (position) setTimeout(() => window.scrollTo(0, Number(position)), 200); return () => { sessionStorage.setItem(key, String(window.scrollY)) } }, [kind])
   async function bulk(values: object) {
     try { await Promise.all([...selected].map(id => api(`/assets/${id}`, 'PATCH', values))); setSelected(new Set()); setSelection(false); cache.invalidateQueries({ queryKey: ['assets'] }); notice('Immagini aggiornate') } catch (reason) { notice((reason as Error).message) }
+    finally { if ('deleted' in values) for (const key of ['people', 'unassigned-faces', 'tags']) void cache.invalidateQueries({ queryKey: [key] }) }
   }
   const filters = { kind, q: query, media_type: pickPrompt ? 'image' : params.get('media_type') || undefined, semantic: params.get('semantic') === 'true', favorite: params.get('favorite') === 'true', deleted: params.get('deleted') === 'true', person_id: params.get('person') || undefined, tag_id: params.get('tag') || undefined, operation: params.get('operation') || undefined, job_id: params.get('job') || undefined }
   const activeFilters = [filters.semantic, filters.favorite, filters.deleted, filters.person_id, filters.tag_id, filters.operation, filters.job_id].filter(Boolean).length
@@ -92,7 +94,7 @@ export function Gallery({ kind }: { kind: 'original' | 'edit' }) {
     {selection && <div className="selection-bar"><span>{selected.size} selezionate</span><IconButton label="Aggiungi ai preferiti" disabled={!selected.size} onClick={() => bulk({ favorite: true })}><Star size={18} /></IconButton>{filters.deleted ? <IconButton label="Ripristina" onClick={() => bulk({ deleted: false })}><RotateCcw size={18} /></IconButton> : <IconButton label="Sposta nel cestino" disabled={!selected.size} onClick={() => setConfirmDelete(true)}><Trash2 size={18} /></IconButton>}</div>}
     {confirmDelete && <DeleteConfirmation close={() => setConfirmDelete(false)} confirm={() => { setConfirmDelete(false); void bulk({ deleted: true }) }} />}
     {kind === 'edit' && !pickPrompt && <div className="filterbar"><select aria-label="Tipo di risultato" value={filters.media_type || ''} onChange={event => { setSelected(new Set()); filter('media_type', event.target.value) }}><option value="">Tutti i risultati</option><option value="image">Foto</option><option value="video">Video</option></select></div>}
-    {pickPrompt && !videoPrompt && <div className="selection-bar"><span>{selected.size} selezionate</span><button className="primary" disabled={!selected.size || !picker.data || picker.data.archived} onClick={() => setBatchCompose(true)}><WandSparkles size={18} />Modifica selezionate</button><IconButton label="Azzera selezione" disabled={!selected.size} onClick={() => setSelected(new Set())}><X size={18} /></IconButton></div>}
+    {pickPrompt && !videoPrompt && <div className="selection-bar prompt-selection-bar"><span>{selected.size} selezionate</span><button className="primary" disabled={!selected.size || !picker.data || picker.data.archived} onClick={() => setBatchCompose(true)}><WandSparkles size={18} />Modifica selezionate</button><IconButton label="Azzera selezione" disabled={!selected.size} onClick={() => setSelected(new Set())}><X size={18} /></IconButton></div>}
     <AssetGrid key={kind + queryString(filters)} filters={filters} selected={selected} selection={(pickPrompt && !videoPrompt) || selection ? toggleSelected : undefined} onOpen={pickPrompt ? asset => { if (picker.data && !picker.data.archived) setPicked(asset) } : undefined} />
     {batchCompose && picker.data && <Composer operation="edit" inputIds={[...selected]} prompt={picker.data} close={() => setBatchCompose(false)} onQueued={identities => setSelected(current => new Set([...current].filter(identity => !identities.includes(identity))))} />}
     {picked && picker.data && <Composer key={picked.id} operation={videoPrompt ? 'img2video' : 'edit'} asset={picked} prompt={picker.data} close={() => setPicked(null)} />}
@@ -125,7 +127,10 @@ export function AssetDetail() {
   useEffect(() => () => { zoomRequest.current += 1; zoomOpening.current = false; photoViewer.current?.destroy(); photoViewer.current = null }, [id])
   useEffect(() => { window.scrollTo(0, 0); setCompare(false); setComposer(null); setConfirmDelete(false) }, [id])
   async function mutate(path: string, method: string, payload: unknown) {
-    try { await api(path, method, payload); cache.invalidateQueries({ queryKey: ['asset', id] }); cache.invalidateQueries({ queryKey: ['people'] }); cache.invalidateQueries({ queryKey: ['assets'] }) } catch (reason) { notice((reason as Error).message) }
+    try {
+      await api(path, method, payload)
+      for (const queryKey of [['asset', id], ['people'], ['assets'], ['unassigned-faces'], ['tags']]) void cache.invalidateQueries({ queryKey })
+    } catch (reason) { notice((reason as Error).message) }
   }
   async function requestAnalysis() {
     setAnalysisSubmitting(true)
@@ -193,13 +198,12 @@ export function AssetDetail() {
     {value.analysis_error && <ErrorBox error={value.analysis_error} />}
     <div className="tag-list">{value.tags?.map(tag => <div className={`tag ${tag.state === 'suggested' ? 'suggested' : ''}`} key={tag.id}><span>{tag.name}</span>{tag.state === 'suggested' && <IconButton label={`Accetta ${tag.name}`} onClick={() => mutate(`/assets/${id}/tags/${tag.id}`, 'PUT', { state: 'accepted' })}><Check size={13} /></IconButton>}<IconButton label={`Rifiuta ${tag.name}`} onClick={() => mutate(`/assets/${id}/tags/${tag.id}`, 'PUT', { state: 'rejected' })}><X size={13} /></IconButton></div>)}</div>
     <select aria-label="Aggiungi tag" value="" onChange={event => { if (event.target.value) mutate(`/assets/${id}/tags/${event.target.value}`, 'PUT', { state: 'manual' }) }}><option value="">Aggiungi tag manuale</option>{tags.data?.map(tag => <option key={tag.id} value={tag.id}>{tag.name}</option>)}</select>
-    {value.faces?.map((face, position) => <div className="face-row" key={face.id}><span>Volto {position + 1}{face.locked ? ' · confermato' : ''}{face.person_id && <Link className="text-link" to={`/explore?mode=faces&kind=all&person=${encodeURIComponent(face.person_id)}`} title="Vedi foto e video di questa persona">{people.data?.find(person => person.id === face.person_id)?.name || 'Risultati della persona'}<ArrowUpRight size={16} /></Link>}</span><select aria-label={`Persona volto ${position + 1}`} value={face.person_id || ''} onChange={event => { if (event.target.value === 'new') setNamingFace(face.id); else mutate(`/faces/${face.id}`, 'PATCH', { person_id: event.target.value || null }) }}><option value="">Non assegnato</option>{people.data?.map(person => <option key={person.id} value={person.id}>{person.name}</option>)}<option value="new">Nuova persona...</option></select></div>)}
-    {namingFace && <PersonNameDialog key={namingFace} initialName="" people={people.data || []} close={() => setNamingFace(null)} save={async name => {
-      await api(`/faces/${namingFace}`, 'PATCH', { new_person: name })
-      await cache.invalidateQueries({ queryKey: ['asset', id] })
-      await cache.invalidateQueries({ queryKey: ['people'] })
-      await cache.invalidateQueries({ queryKey: ['assets'] })
-    }} />}
+    {value.faces?.map((face, position) => <div className="face-row" key={face.id}>
+      <div className="face-row-preview"><FacePreview thumb={`/api/faces/${face.id}/thumb`} /></div>
+      <div className="face-row-label">{face.person_id ? <Link className="text-link" to={`/explore?mode=faces&kind=all&person=${encodeURIComponent(face.person_id)}`} title="Vedi foto e video di questa persona">{people.data?.find(person => person.id === face.person_id)?.name || 'Risultati della persona'}<ArrowUpRight size={16} /></Link> : <span>Volto {position + 1} · Non assegnato</span>}</div>
+      <button type="button" className="secondary" disabled={value.deleted} onClick={() => setNamingFace(face.id)}>{face.person_id ? 'Cambia persona' : 'Assegna'}</button>
+      {namingFace === face.id && <FaceAssignment faceId={face.id} assetId={value.id} personId={face.person_id} people={people.data || []} close={() => setNamingFace(null)} />}
+    </div>)}
   </section>
   if (value.media_type === 'video') {
     const source = value.input || value.original
