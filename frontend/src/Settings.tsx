@@ -133,11 +133,24 @@ export function SettingsPage() {
   </>
 }
 
+const videoAssetFields = [
+  { key: 'video_model_high', label: 'Modello high noise', catalog: 'unet_name' },
+  { key: 'video_model_low', label: 'Modello low noise', catalog: 'unet_name' },
+  { key: 'video_text_encoder', label: 'Text encoder', catalog: 'clip_name' },
+  { key: 'video_lora_high', label: 'LoRA high noise', catalog: 'lora_name' },
+  { key: 'video_lora_low', label: 'LoRA low noise', catalog: 'lora_name' },
+] as const
+type VideoCatalog = Record<typeof videoAssetFields[number]['catalog'], string[]>
+
 function VideoSettings({ settings }: { settings: Settings }) {
   const [video, setVideo] = useState({
     video_duration: settings.video_duration, video_width: settings.video_width, video_height: settings.video_height,
     video_fps: settings.video_fps, video_interpolation: settings.video_interpolation,
+    video_model_high: settings.video_model_high ?? '', video_model_low: settings.video_model_low ?? '',
+    video_text_encoder: settings.video_text_encoder ?? '', video_turbo: settings.video_turbo ?? true,
+    video_lora_high: settings.video_lora_high ?? '', video_lora_low: settings.video_lora_low ?? '',
   })
+  const catalog = useQuery({ queryKey: ['video-catalog'], queryFn: () => api<VideoCatalog>('/video/catalog'), retry: false })
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState('')
   const cache = useQueryClient()
@@ -158,6 +171,22 @@ function VideoSettings({ settings }: { settings: Settings }) {
         </div>
         <label className="check-label"><input type="checkbox" checked={video.video_interpolation} onChange={event => setVideo({ ...video, video_interpolation: event.target.checked })} />Interpolazione RIFE 2×</label>
         <span className="metadata">Output MP4 · {video.video_fps * (video.video_interpolation ? 2 : 1)} FPS</span>
+      </fieldset>
+    </section>
+    <section className="settings-section">
+      <h2>Modelli Wan 2.2</h2>
+      <fieldset className="composer-fields" disabled={saving}>
+        <label className="check-label"><input type="checkbox" checked={video.video_turbo} onChange={event => setVideo({ ...video, video_turbo: event.target.checked })} />Modalità Turbo</label>
+        <div className="settings-fields">
+          {videoAssetFields.map(({ key, label, catalog: field }) => <label key={key}>{label}
+            <input list={`video-${field}`} value={video[key]} placeholder="Predefinito del workflow" maxLength={256}
+              disabled={field === 'lora_name' && !video.video_turbo}
+              onChange={event => setVideo({ ...video, [key]: event.target.value })} />
+          </label>)}
+        </div>
+        {Object.entries(catalog.data ?? {}).map(([field, names]) => <datalist key={field} id={`video-${field}`}>
+          {names.map(name => <option key={name} value={name} />)}
+        </datalist>)}
       </fieldset>
     </section>
     <ErrorBox error={error} /><button className="primary" disabled={saving}><Save size={18} />{saving ? 'Salvataggio...' : 'Salva video'}</button>

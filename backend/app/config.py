@@ -75,7 +75,17 @@ MAX_OUTPUT_PIXELS = int(os.getenv("MAX_OUTPUT_IMAGE_PIXELS", "100000000"))
 JOB_TIMEOUT = int(os.getenv("JOB_TIMEOUT_SECONDS", "1200"))
 ML_TIMEOUT = int(os.getenv("ML_TIMEOUT_SECONDS", "120"))
 DISK_RESERVE = int(os.getenv("DISK_RESERVE_MB", "256")) * 1024 * 1024
-VIDEO_DEFAULTS = {"video_duration": 5, "video_width": 480, "video_height": 640, "video_fps": 16, "video_interpolation": True}
+VIDEO_ASSET_FIELDS = {
+    "video_model_high": ("129:95", "UNETLoader", "unet_name"),
+    "video_model_low": ("129:96", "UNETLoader", "unet_name"),
+    "video_lora_high": ("129:101", "LoraLoaderModelOnly", "lora_name"),
+    "video_lora_low": ("129:102", "LoraLoaderModelOnly", "lora_name"),
+    "video_text_encoder": ("129:84", "CLIPLoader", "clip_name"),
+}
+VIDEO_DEFAULTS = {
+    "video_duration": 5, "video_width": 480, "video_height": 640, "video_fps": 16,
+    "video_interpolation": True, "video_turbo": True, **dict.fromkeys(VIDEO_ASSET_FIELDS, ""),
+}
 DEFAULTS = {
     **VIDEO_DEFAULTS,
     "edit_resolution": 2.0,

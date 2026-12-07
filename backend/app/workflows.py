@@ -4,7 +4,7 @@ import json
 import math
 import secrets
 
-from .config import VIDEO_DEFAULTS, WORKFLOWS
+from .config import VIDEO_ASSET_FIELDS, VIDEO_DEFAULTS, WORKFLOWS
 
 TEMPLATES = {
     "create": "flux2-klein-9b-q4-create-api.json",
@@ -57,6 +57,13 @@ def validate_video(settings):
         raise ValueError("Video: scegli 8, 12, 16, 20 o 24 FPS")
     if type(settings["video_interpolation"]) is not bool:
         raise ValueError("Video: interpolazione non valida")
+    if type(settings["video_turbo"]) is not bool:
+        raise ValueError("Video: Turbo non valido")
+    for key in VIDEO_ASSET_FIELDS:
+        name = settings[key]
+        if not isinstance(name, str) or len(name) > 256 or any(ord(char) < 32 for char in name):
+            raise ValueError("Video: nome del file non valido")
+        settings[key] = name.strip()
 
 
 def new_seed(previous):
@@ -75,6 +82,15 @@ def build(operation, settings, instruction, template=None):
     if operation == "img2video":
         settings = {**VIDEO_DEFAULTS, **settings}
         validate_video(settings)
+        for key, (node_id, _, field) in VIDEO_ASSET_FIELDS.items():
+            if settings[key]:
+                prompt[node_id]["inputs"][field] = settings[key]
+        prompt["129:131"]["inputs"]["value"] = settings["video_turbo"]
+        if not settings["video_turbo"]:
+            for switch_id, lora_id in (("129:116", "129:101"), ("129:117", "129:102")):
+                inputs = prompt[switch_id]["inputs"]
+                inputs["on_true"] = inputs["on_false"]
+                del prompt[lora_id]
         prompt["129:93"]["inputs"]["text"] = instruction
         prompt["129:98"]["inputs"].update(width=settings["video_width"], height=settings["video_height"])
         prompt["129:161"]["inputs"]["value"] = settings["video_duration"]

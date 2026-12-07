@@ -14,7 +14,7 @@ from sqlalchemy.exc import IntegrityError
 from starlette.concurrency import run_in_threadpool
 
 from . import auth, privacy
-from .config import COOKIE_SECURE, IMMICH_ML_URL, MAX_UPLOAD, PRODUCTION, endpoint_url, parse_comfy_nodes
+from .config import COOKIE_SECURE, IMMICH_ML_URL, MAX_UPLOAD, PRODUCTION, VIDEO_ASSET_FIELDS, endpoint_url, parse_comfy_nodes
 from .connections import CONNECTIONS_ID, clothing_hosts, current_nodes, node_list, ollama_profiles
 from . import ollama
 from .schemas import ConnectionsInput, MediaType, OllamaModelsInput, PromptAssistInput
@@ -570,22 +570,40 @@ async def diagnostic_inference():
 
 @app.get("/api/loras", dependencies=[Depends(auth.authenticated)])
 async def loras():
-    import asyncio
-
     with session() as database:
         nodes = current_nodes(database)
+    return await comfy_file_catalog(
+        (node for node in nodes.values() if {"create", "edit"} & node["operations"]),
+        "LoraLoaderModelOnly", "lora_name",
+    )
+
+
+async def comfy_file_catalog(nodes, loader, field):
+    import asyncio
 
     async def catalog(node):
         try:
             async with httpx.AsyncClient(base_url=node["url"], timeout=5, trust_env=False) as client:
-                response = await client.get("/object_info/LoraLoaderModelOnly")
+                response = await client.get(f"/object_info/{loader}")
                 response.raise_for_status()
-                return set(response.json()["LoraLoaderModelOnly"]["input"]["required"]["lora_name"][0])
+                return set(response.json()[loader]["input"]["required"][field][0])
         except (httpx.HTTPError, ValueError, KeyError, TypeError, IndexError):
             return set()
 
-    catalogs = await asyncio.gather(*(catalog(node) for node in nodes.values() if {"create", "edit"} & node["operations"]))
+    catalogs = await asyncio.gather(*(catalog(node) for node in nodes))
     return sorted(set.intersection(*catalogs)) if catalogs else []
+
+
+@app.get("/api/video/catalog", dependencies=[Depends(auth.authenticated)])
+async def video_catalog():
+    import asyncio
+
+    with session() as database:
+        nodes = [node for node in current_nodes(database).values() if "img2video" in node["operations"]]
+    fields = dict.fromkeys((loader, field) for _, loader, field in VIDEO_ASSET_FIELDS.values())
+    files = await asyncio.gather(*(comfy_file_catalog(nodes, loader, field) for loader, field in fields))
+    catalogs = dict(zip(fields, files))
+    return {field: names for (_, field), names in catalogs.items()}
 
 
 @app.get("/api/tags", dependencies=[Depends(auth.authenticated)])
