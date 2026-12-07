@@ -7,7 +7,9 @@ import { Busy, ErrorBox, IconButton, Notice } from './ui'
 const operations = { create: 'Crea', edit: 'Modifica', upscale: 'Upscale', img2video: 'Video' } as const
 type Operation = keyof typeof operations
 type ComfyNode = { id: string; url: string; operations: Operation[] }
-type OllamaHost = { id: string; url: string; model: string }
+const ollamaRoles = { clothing: 'Riconoscimento indumenti', prompt: 'Assistente prompt' } as const
+type OllamaRole = keyof typeof ollamaRoles
+type OllamaHost = { id: string; url: string; model: string; clothing_model: string; roles: OllamaRole[] }
 type ConnectionSettings = { comfy_nodes: ComfyNode[]; ollama_hosts: OllamaHost[]; active_ollama: string | null }
 type Draft<T> = T & { rowKey: string }
 type Catalog = { url: string; models?: string[]; error?: string; loading?: boolean }
@@ -46,9 +48,7 @@ function ConnectionForm({ initial }: { initial: ConnectionSettings }) {
     setHosts(current => current.map(host => host.rowKey === rowKey ? { ...host, ...patch } : host))
   }
   function addHost() {
-    const host = withKey({ id: '', url: '', model: '' })
-    setHosts(current => [...current, host])
-    if (!hosts.length) setActive(host.rowKey)
+    setHosts(current => [...current, withKey<OllamaHost>({ id: '', url: '', model: '', clothing_model: '', roles: [] })])
   }
   async function loadModels(host: Draft<OllamaHost>) {
     const url = host.url.trim()
@@ -56,8 +56,6 @@ function ConnectionForm({ initial }: { initial: ConnectionSettings }) {
     try {
       const { models } = await api<{ models: string[] }>('/settings/ollama/models', 'POST', { url })
       setCatalogs(current => current[host.rowKey]?.url === url ? { ...current, [host.rowKey]: { url, models } } : current)
-      setHosts(current => current.map(item => item.rowKey === host.rowKey && item.url.trim() === url && !models.includes(item.model)
-        ? { ...item, model: '' } : item))
     } catch (reason) {
       setCatalogs(current => current[host.rowKey]?.url === url ? { ...current, [host.rowKey]: { url, error: (reason as Error).message } } : current)
     }
@@ -69,8 +67,8 @@ function ConnectionForm({ initial }: { initial: ConnectionSettings }) {
     try {
       const saved = await api<ConnectionSettings>('/settings/connections', 'PUT', {
         comfy_nodes: nodes.map(({ id, url, operations }) => ({ id, url, operations })),
-        ollama_hosts: hosts.map(({ id, url, model }) => ({ id, url, model })),
-        active_ollama: hosts.find(host => host.rowKey === active)?.id ?? null,
+        ollama_hosts: hosts.map(({ id, url, model, clothing_model, roles }) => ({ id, url, model, clothing_model, roles })),
+        active_ollama: hosts.find(host => host.rowKey === active && host.roles.includes('prompt'))?.id ?? null,
       })
       cache.setQueryData(['connections'], saved)
       setNodes(current => saved.comfy_nodes.map((node, index) => ({ ...node, rowKey: current[index].rowKey })))
@@ -98,20 +96,28 @@ function ConnectionForm({ initial }: { initial: ConnectionSettings }) {
         </div>
       </fieldset>)}
       <div className="section-toolbar"><h3>Ollama</h3><button type="button" className="secondary" disabled={hosts.length >= 32} onClick={addHost}><Plus size={17} />Aggiungi host</button></div>
-      <label>Host dell’assistente<select value={active} onChange={event => setActive(event.target.value)}><option value="">Disattivato</option>{hosts.map((host, index) => <option value={host.rowKey} key={host.rowKey}>{host.id || `Host ${index + 1}`}</option>)}</select></label>
+      {hosts.some(host => host.roles.includes('prompt')) && <label>Host preferito per i prompt<select value={active} onChange={event => setActive(event.target.value)}><option value="">Automatico</option>{hosts.map((host, index) => host.roles.includes('prompt') && <option value={host.rowKey} key={host.rowKey}>{host.id || `Host ${index + 1}`}</option>)}</select></label>}
       {hosts.map((host, index) => {
         const catalog = catalogs[host.rowKey]?.url === host.url.trim() ? catalogs[host.rowKey] : undefined
-        const models = catalog?.models ?? (host.model ? [host.model] : [])
+        const modelList = `ollama-models-${host.rowKey}`
         return <fieldset className="prompt-picker" key={host.rowKey}>
           <legend>Ollama {index + 1}</legend>
           <div className="two-columns">
             <label>Nome host<input value={host.id} pattern={identifier} maxLength={64} required onChange={event => editHost(host.rowKey, { id: event.target.value })} /></label>
-            <label>URL Ollama<input type="url" value={host.url} placeholder="http://llm.lan:11434" maxLength={2048} required onChange={event => editHost(host.rowKey, { url: event.target.value, model: '' })} /></label>
+            <label>URL Ollama<input type="url" value={host.url} placeholder="http://llm.lan:11434" maxLength={2048} required onChange={event => editHost(host.rowKey, { url: event.target.value })} /></label>
           </div>
-          <label>Modello<select value={host.model} required onChange={event => editHost(host.rowKey, { model: event.target.value })}>
-            <option value="">{catalog?.models?.length === 0 ? 'Nessun modello installato' : models.length ? 'Scegli un modello' : 'Carica i modelli'}</option>
-            {models.map(model => <option key={model} value={model}>{model}</option>)}
-          </select></label>
+          <div className="result-actions">{(Object.keys(ollamaRoles) as OllamaRole[]).map(role => <label className="check-label" key={role}>
+            <input type="checkbox" checked={host.roles.includes(role)} onChange={event => {
+              const checked = event.target.checked
+              editHost(host.rowKey, { roles: checked ? [...host.roles, role] : host.roles.filter(value => value !== role) })
+              if (!checked && role === 'prompt' && active === host.rowKey) setActive('')
+            }} />{ollamaRoles[role]}
+          </label>)}</div>
+          <div className="two-columns">
+            {host.roles.includes('clothing') && <label>Modello visivo<input required maxLength={255} list={modelList} placeholder="gemma3:4b" value={host.clothing_model} onChange={event => editHost(host.rowKey, { clothing_model: event.target.value })} /></label>}
+            {host.roles.includes('prompt') && <label>Modello per i prompt<input required maxLength={255} list={modelList} value={host.model} onChange={event => editHost(host.rowKey, { model: event.target.value })} /></label>}
+          </div>
+          <datalist id={modelList}>{catalog?.models?.map(model => <option key={model} value={model} />)}</datalist>
           <div className="result-actions">
             <button type="button" className="secondary" disabled={!host.url.trim() || catalogs[host.rowKey]?.loading} onClick={() => void loadModels(host)}><RotateCcw size={17} />{catalog?.loading ? 'Caricamento...' : 'Carica modelli'}</button>
             <IconButton label={`Rimuovi host Ollama ${index + 1}`} onClick={() => { setHosts(current => current.filter(item => item.rowKey !== host.rowKey)); if (active === host.rowKey) setActive('') }}><Trash2 size={17} /></IconButton>

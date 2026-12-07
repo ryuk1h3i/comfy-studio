@@ -1,7 +1,7 @@
 import { useContext, useState } from 'react'
-import { useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query'
+import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link, useSearchParams } from 'react-router-dom'
-import { ArrowLeft, ArrowUpRight, Pencil, ScanFace, Tags, UserRoundPlus } from 'lucide-react'
+import { ArrowLeft, ArrowUpRight, Eye, EyeOff, Pencil, ScanFace, Tags, UserRoundPlus } from 'lucide-react'
 import { api, queryString } from './api'
 import type { Page, Person, Tag } from './api'
 import { AssetGrid } from './Gallery'
@@ -12,18 +12,33 @@ type UnassignedFace = { id: string; asset_id: string; name: string }
 
 function UnassignedFaces({ people }: { people: Person[] }) {
   const [active, setActive] = useState<UnassignedFace | null>(null)
-  const query = useInfiniteQuery({ queryKey: ['unassigned-faces'], initialPageParam: 0,
-    queryFn: ({ pageParam }) => api<Page<UnassignedFace>>(`/faces/unassigned?offset=${pageParam}`),
+  const [hidden, setHidden] = useState(false)
+  const cache = useQueryClient()
+  const notice = useContext(Notice)
+  const query = useInfiniteQuery({ queryKey: ['unassigned-faces', hidden], initialPageParam: 0,
+    queryFn: ({ pageParam }) => api<Page<UnassignedFace>>(`/faces/unassigned?${queryString({ offset: pageParam, hidden })}`),
     getNextPageParam: page => page.next ?? undefined })
+  const visibility = useMutation({
+    mutationFn: ({ id, hide }: { id: string; hide: boolean }) => api(`/faces/${id}`, 'PATCH', { hidden: hide }),
+    onSuccess: async (_result, { hide }) => {
+      await Promise.all([cache.invalidateQueries({ queryKey: ['unassigned-faces'] }), cache.invalidateQueries({ queryKey: ['assets'] })])
+      notice(hide ? 'Volto nascosto' : 'Volto riportato tra i non assegnati')
+    },
+  })
   const faces = query.data?.pages.flatMap(page => page.items) || []
   return <>
-    <h2 className="section-heading">Volti non assegnati</h2>
+    <div className="section-toolbar"><h2>{hidden ? 'Volti nascosti' : 'Volti non assegnati'}</h2>
+      <button type="button" className="secondary" aria-pressed={hidden} onClick={() => { visibility.reset(); setHidden(!hidden) }} disabled={visibility.isPending}><EyeOff size={17} />Nascosti</button>
+    </div>
     <ErrorBox error={query.error} />
+    <ErrorBox error={visibility.error} />
     {query.isPending ? <Busy /> : faces.length ? <div className="collection-grid">{faces.map(face => <div className="collection-tile" key={face.id}>
-      <button type="button" className="face-tile-button" aria-label={`Assegna volto in ${face.name}`} onClick={() => setActive(face)}><FacePreview thumb={`/api/faces/${face.id}/thumb`} /></button>
-      <div className="face-tile-actions"><button type="button" className="secondary" onClick={() => setActive(face)}><UserRoundPlus size={16} />Assegna</button>
+      {hidden ? <FacePreview thumb={`/api/faces/${face.id}/thumb`} /> : <button type="button" className="face-tile-button" aria-label={`Assegna volto in ${face.name}`} onClick={() => setActive(face)}><FacePreview thumb={`/api/faces/${face.id}/thumb`} /></button>}
+      <div className="face-tile-actions">
+      {!hidden && <button type="button" className="secondary" onClick={() => setActive(face)}><UserRoundPlus size={16} />Assegna</button>}
+      <IconButton label={hidden ? 'Mostra di nuovo' : 'Nascondi volto'} disabled={visibility.isPending} onClick={() => visibility.mutate({ id: face.id, hide: !hidden })}>{hidden ? <Eye size={17} /> : <EyeOff size={17} />}</IconButton>
       <Link className="icon-button" to={`/assets/${face.asset_id}`} title={face.name} aria-label={`Apri ${face.name}`}><ArrowUpRight size={17} /></Link></div>
-    </div>)}</div> : !query.error && <Empty title="Nessun volto da assegnare" />}
+    </div>)}</div> : !query.error && <Empty title={hidden ? 'Nessun volto nascosto' : 'Nessun volto da assegnare'} />}
     {query.hasNextPage && <button type="button" className="secondary collection-more" disabled={query.isFetchingNextPage} onClick={() => void query.fetchNextPage()}>{query.isFetchingNextPage ? 'Caricamento...' : 'Carica altri volti'}</button>}
     {active && <FaceAssignment key={active.id} faceId={active.id} assetId={active.asset_id} people={people} close={() => setActive(null)} />}
   </>
@@ -36,7 +51,7 @@ export function Explore() {
   const [renaming, setRenaming] = useState(false)
   const [renameTarget, setRenameTarget] = useState<Person | null>(null)
   const people = useQuery({ queryKey: ['people'], queryFn: () => api<Person[]>('/people'), refetchInterval: 10000 })
-  const tags = useQuery({ queryKey: ['tags'], queryFn: () => api<Tag[]>('/tags'), refetchInterval: 10000 })
+  const tags = useQuery({ queryKey: ['tags', 'assigned'], queryFn: () => api<Tag[]>('/tags?assigned_only=true'), refetchInterval: 10000 })
   const mode = params.get('mode') === 'tags' ? 'tags' : 'faces'
   const kind = params.get('kind') || 'all'
   const mediaType = params.get('media_type') || ''

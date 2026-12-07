@@ -15,7 +15,7 @@ from starlette.concurrency import run_in_threadpool
 
 from . import auth, privacy
 from .config import COOKIE_SECURE, IMMICH_ML_URL, MAX_UPLOAD, PRODUCTION, endpoint_url, parse_comfy_nodes
-from .connections import CONNECTIONS_ID, current_nodes, node_list, ollama_profiles
+from .connections import CONNECTIONS_ID, clothing_hosts, current_nodes, node_list, ollama_profiles
 from . import ollama
 from .schemas import ConnectionsInput, MediaType, OllamaModelsInput, PromptAssistInput
 from .db import Asset, AssetTag, Face, Job, JobTiming, Person, Prompt, PromptVersion, Settings, Tag, engine, initialize, now, session
@@ -165,17 +165,23 @@ def get_connections():
 @app.put("/api/settings/connections", dependencies=[Depends(auth.authenticated)])
 def save_connections(payload: ConnectionsInput):
     nodes = parse_comfy_nodes([node.model_dump() for node in payload.comfy_nodes])
-    hosts = [{"id": host.id, "url": endpoint_url(host.url), "model": host.model.strip()} for host in payload.ollama_hosts]
+    hosts = [{"id": host.id, "url": endpoint_url(host.url), "model": host.model.strip(), "clothing_model": host.clothing_model.strip(),
+              "roles": list(dict.fromkeys(host.roles)) if host.roles is not None else (["prompt"] if host.id == payload.active_ollama else [])}
+             for host in payload.ollama_hosts]
     identities = {host["id"] for host in hosts}
-    if len(identities) != len(hosts) or any(not host["model"] for host in hosts):
-        raise HTTPException(400, "Usa nomi distinti e scegli un modello per ogni host Ollama")
-    if payload.active_ollama is not None and payload.active_ollama not in identities:
-        raise HTTPException(400, "L'host Ollama attivo non esiste")
+    if len(identities) != len(hosts):
+        raise HTTPException(400, "Usa nomi distinti per gli host Ollama")
+    if any(("prompt" in host["roles"] and not host["model"]) or
+           ("clothing" in host["roles"] and not host["clothing_model"]) for host in hosts):
+        raise HTTPException(400, "Scegli un modello per ogni ruolo Ollama abilitato")
+    if payload.active_ollama is not None and not any(host["id"] == payload.active_ollama and "prompt" in host["roles"] for host in hosts):
+        raise HTTPException(400, "L'host preferito deve essere abilitato per l'assistente prompt")
     value = {"comfy_nodes": node_list(nodes), "ollama_hosts": hosts, "active_ollama": payload.active_ollama}
     try:
         with session() as database:
             row = database.get(Settings, CONNECTIONS_ID, with_for_update=True)
             previous = current_nodes(database)
+            enable_clothing = any("clothing" in host["roles"] for host in hosts) and not clothing_hosts(database)
             active = database.execute(select(Job.comfy_node, Job.comfy_url).where(
                 Job.status.in_(["submitting", "running", "needs_attention"]))).all()
             for identity, pinned_url in active:
@@ -184,9 +190,11 @@ def save_connections(payload: ConnectionsInput):
                 if old_url and old_url != nodes.get(identity, {}).get("url"):
                     raise HTTPException(409, f"Il nodo {identity} ha lavori attivi o da verificare")
             if row is None:
-                database.add(Settings(id=CONNECTIONS_ID, value=value))
+                database.add(Settings(id=CONNECTIONS_ID, value={**value, "ollama_roles_configured": True}))
             else:
-                row.value = value
+                row.value = {**value, "ollama_roles_configured": True}
+            if enable_clothing:
+                queue_asset_analysis(database)
     except IntegrityError:
         raise HTTPException(409, "Le connessioni sono cambiate: ricarica e riprova") from None
     return value
@@ -343,7 +351,10 @@ async def assets(kind: str = "original", q: str = "", semantic: bool = False, fa
             matching_tag = AssetTag.tag_id.is_not(None) if tag_id == "any" else AssetTag.tag_id == tag_id
             statement = statement.where(Asset.id.in_(select(AssetTag.asset_id).where(matching_tag, AssetTag.state.in_(states))))
         if person_id:
-            matching_person = Face.id.is_not(None) if person_id == "any" else Face.person_id.is_(None) if person_id == "unassigned" else Face.person_id == person_id
+            if person_id == "unassigned":
+                matching_person = Face.person_id.is_(None) & Face.hidden.is_(False)
+            else:
+                matching_person = Face.id.is_not(None) if person_id == "any" else Face.person_id == person_id
             statement = statement.where(Asset.id.in_(select(Face.asset_id).where(matching_person)))
         if query_vector:
             from .ml import MODEL, similarity
@@ -359,13 +370,17 @@ async def assets(kind: str = "original", q: str = "", semantic: bool = False, fa
         return {"items": [asset_data(database, asset) for asset in page[:limit]], "next": offset + limit if len(page) > limit else None}
 
 
+def queue_asset_analysis(database):
+    return database.execute(update(Asset).where(Asset.deleted.is_(False)).values(
+        analysis="pending", analysis_attempts=0, analysis_after=0, analysis_error=""))
+
+
 @app.post("/api/assets/reanalyze", dependencies=[Depends(auth.authenticated)])
 def reanalyze_assets():
-    if not IMMICH_ML_URL:
-        raise HTTPException(503, "IMMICH_ML_URL non configurato")
     with session() as database:
-        result = database.execute(update(Asset).where(Asset.deleted.is_(False)).values(
-            analysis="pending", analysis_attempts=0, analysis_after=0, analysis_error=""))
+        if not IMMICH_ML_URL and not clothing_hosts(database):
+            raise HTTPException(503, "Analisi immagini non configurata")
+        result = queue_asset_analysis(database)
         return {"queued": result.rowcount}
 
 
@@ -574,13 +589,19 @@ async def loras():
 
 
 @app.get("/api/tags", dependencies=[Depends(auth.authenticated)])
-def tags():
+def tags(assigned_only: bool = False):
     with session() as database:
         latest_image = (select(Asset.id).join(AssetTag, AssetTag.asset_id == Asset.id)
                         .where(AssetTag.tag_id == Tag.id, AssetTag.state.in_(["accepted", "manual"]),
                                Asset.kind == "edit", Asset.media_type == "image", Asset.deleted.is_(False))
                         .order_by(Asset.created.desc(), Asset.id.desc()).limit(1).scalar_subquery())
-        rows = database.execute(select(Tag, latest_image).order_by(Tag.name))
+        statement = select(Tag, latest_image).order_by(Tag.name)
+        if assigned_only:
+            assigned = (select(AssetTag.tag_id).join(Asset, Asset.id == AssetTag.asset_id)
+                        .where(AssetTag.tag_id == Tag.id, AssetTag.state.in_(["accepted", "manual"]),
+                               Asset.deleted.is_(False)).exists())
+            statement = statement.where(assigned)
+        rows = database.execute(statement)
         return [{**{key: value for key, value in serialize(row).items() if key != "embedding"},
                  "thumb": f"/api/assets/{asset_id}/file/thumb" if asset_id else None} for row, asset_id in rows]
 
@@ -600,9 +621,6 @@ def save_tag(payload: dict):
         row.threshold = threshold
         if "automatic" in payload:
             row.automatic = bool(payload["automatic"])
-        row.embedding, row.model = None, ""
-        for asset in database.scalars(select(Asset).where(Asset.deleted.is_(False))):
-            asset.analysis, asset.analysis_after, asset.analysis_attempts = "pending", 0, 0
         database.flush()
         return {"id": row.id, "name": row.name}
 
@@ -620,6 +638,7 @@ def assign_tag(identity: str, tag_id: str, payload: dict):
             row = AssetTag(asset_id=identity, tag_id=tag_id)
             database.add(row)
         row.state = state
+        row.model = "manual"
     return {"ok": True}
 
 
@@ -638,10 +657,10 @@ def people():
 
 
 @app.get("/api/faces/unassigned", dependencies=[Depends(auth.authenticated)])
-def unassigned_faces(offset: int = Query(0, ge=0), limit: int = Query(48, ge=1, le=100)):
+def unassigned_faces(offset: int = Query(0, ge=0), limit: int = Query(48, ge=1, le=100), hidden: bool = False):
     with session() as database:
         rows = database.execute(select(Face.id, Asset.id, Asset.name).join(Asset, Asset.id == Face.asset_id)
-                                .where(Face.person_id.is_(None), Asset.deleted.is_(False))
+                                .where(Face.person_id.is_(None), Face.hidden.is_(hidden), Asset.deleted.is_(False))
                                 .order_by(Asset.created.desc(), Face.id).offset(offset).limit(limit + 1)).all()
         return {"items": [{"id": face_id, "asset_id": asset_id, "name": name} for face_id, asset_id, name in rows[:limit]],
                 "next": offset + limit if len(rows) > limit else None}
@@ -701,7 +720,16 @@ def edit_person(identity: str, payload: dict):
 @app.patch("/api/faces/{identity}", dependencies=[Depends(auth.authenticated)])
 def assign_face(identity: str, payload: dict):
     with session() as database:
-        face = get(database, Face, identity)
+        face = database.get(Face, identity, with_for_update=True)
+        if face is None:
+            raise HTTPException(404, "Elemento non trovato")
+        if "hidden" in payload:
+            if not isinstance(payload["hidden"], bool) or "person_id" in payload or "new_person" in payload:
+                raise HTTPException(400, "Richiesta di visibilita non valida")
+            if face.person_id is not None:
+                raise HTTPException(409, "Puoi nascondere solo i volti non assegnati")
+            face.hidden = payload["hidden"]
+            return {"ok": True}
         person_id = payload.get("person_id")
         if payload.get("new_person"):
             name = str(payload["new_person"]).strip()
@@ -716,5 +744,6 @@ def assign_face(identity: str, payload: dict):
             person_id = person.id
         if person_id:
             get(database, Person, person_id)
+            face.hidden = False
         face.person_id, face.locked = person_id, True
     return {"ok": True}

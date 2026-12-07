@@ -16,7 +16,7 @@ Su telefono la navigazione secondaria e nel menu hamburger. Il menu include Impo
 - Dal prompt, **Modifica immagine** apre la galleria: il pallino seleziona piu immagini, il click sull'immagine apre il composer singolo. **Modifica selezionate** apre il composer comune con istruzione aggiuntiva e accoda un job per immagine. In caso di errore parziale, gli invii confermati vengono deselezionati e il nuovo tentativo nel medesimo composer mantiene i token per evitare duplicati.
 - Crea, Modifica standard, Upscale, Rigenera e Variazione. Prompt, seed, LoRA e workflow conservati per job. Rigenera cambia seed, Variazione modifica il risultato con nuova istruzione senza aggiungere il vecchio prompt.
 - Coda persistente, pausa dispatch, priorita, annullamento degli attesi, retry esplicito e recupero output senza nuova elaborazione. Nessuna interruzione globale di ComfyUI condiviso.
-- Ricerca semantica, embedding facciali e tag tramite **Immich ML remoto**. Clustering persone locale, assegnazioni manuali, rinomina e unione; separazione tramite riassegnazione dei volti. Tag manuali, suggeriti, accettati o rifiutati.
+- Ricerca semantica ed embedding facciali tramite **Immich ML remoto**. Clustering persone locale, assegnazioni manuali, rinomina e unione; separazione tramite riassegnazione dei volti. Tag degli indumenti tramite **Ollama visivo** opzionale, con assegnazioni manuali e rifiuto dei risultati automatici.
 - Preferiti, selezione multipla, cestino reversibile e filtri. Nessun purge definitivo automatico: i riferimenti storici rimangono integri.
 
 ## Requisiti e architettura
@@ -91,11 +91,11 @@ In **Impostazioni > Video** scegliere durata (1-10 secondi), larghezza e altezza
 
 Con Immich ML configurato, i nuovi video vengono analizzati partendo dalla copertina (primo fotogramma). Nel dettaglio **Tag e persone** si possono confermare o aggiungere tag e correggere le assegnazioni dei volti rilevati. I soggetti visibili solo piu avanti nella clip non vengono rilevati. Per i video gia salvati usare **Analizza** nel dettaglio o **Impostazioni > Analisi > Riesegui scansione completa**.
 
-### Assistente Ollama
+### Host Ollama
 
-In **Impostazioni > Connessioni > Ollama**, usare **Aggiungi host**, indicare l'URL (es. `http://llm.lan:11434`) e premere **Carica modelli**. Scegliere un modello installato dal menu. Se si salvano piu host, il menu **Host dell'assistente** indica quale usare, oppure consente di disattivare l'assistente.
+In **Impostazioni > Connessioni > Ollama**, usare **Aggiungi host**, indicare l'URL (es. `http://llm.lan:11434`) e selezionare **Riconoscimento indumenti**, **Assistente prompt** o entrambi. Per ciascun ruolo inserire il nome di un modello; **Carica modelli** suggerisce quelli gia installati. Se Ollama segnala che il modello manca, al primo utilizzo Studio lo scarica sull'host scelto e riprova. L'host deve poter raggiungere il registro dei modelli e avere spazio disco sufficiente.
 
-`OLLAMA_URL` e `OLLAMA_MODEL` sono le impostazioni iniziali quando non e ancora stata salvata una configurazione nell'app. `OLLAMA_SYSTEM_PROMPT` resta facoltativo in `.env`; la richiesta aggiunge il contesto Foto/Video e chiede solo il prompt riscritto. Il testo della bozza viene inviato all'host attivo quando si preme **Migliora prompt**; non vengono inviati file o altri campi. **Scarta** ripristina la bozza e solo **Salva prompt** scrive nella libreria.
+Gli host con **Assistente prompt** vengono provati a partire da quello preferito. `OLLAMA_URL` e `OLLAMA_MODEL` sono i valori iniziali prima di salvare le connessioni. `OLLAMA_SYSTEM_PROMPT` resta facoltativo in `.env`; quando si preme **Migliora prompt** vengono inviati la bozza e il contesto Foto/Video, non le immagini. **Scarta** ripristina la bozza e solo **Salva prompt** scrive nella libreria.
 
 ## Blocco privacy con PIN
 
@@ -109,9 +109,11 @@ Cancellando tutti i cookie del sito o usando un browser nuovo/incognito sara nec
 
 La copertura nel selettore delle app dipende dal browser e dal momento in cui il sistema cattura l'anteprima: non e una garanzia contro screenshot, immagini gia scaricate, strumenti sviluppatore o accesso al database/filesystem. Usare sempre HTTPS. La migrazione `0003`, eseguita automaticamente dall'API al deploy, aggiunge le tabelle privacy senza ricreare i volumi.
 
-## Immich ML remoto
+## Analisi delle immagini
 
-All'avvio del worker di analisi, se il vocabolario tag e vuoto vengono create 18 categorie visive generiche e riaccodate tutte le immagini fuori dal cestino. I risultati sono suggerimenti basati sulla soglia di similarita, non etichette garantite per ogni immagine. I vocabolari gia configurati non vengono modificati; descrizioni, soglie e assegnazione automatica si gestiscono nelle Impostazioni. Nel tab Volti e tag, il pulsante Rinomina persona permette di cambiare il nome della persona selezionata.
+I tag automatici vengono ricavati dagli indumenti visibili nelle anteprime (la copertina per i video), senza un vocabolario generico. In **Connessioni**, associare al ruolo **Riconoscimento indumenti** un modello visivo, per esempio `gemma3:4b`. Il worker elabora immagini diverse in parallelo, una per host abilitato. Usa solo host fidati: ricevono le anteprime. `CLOTHING_TAGS_OLLAMA_URL` e `CLOTHING_TAGS_MODEL` sono valori iniziali, sostituiti dai ruoli salvati nel menu. Immich ML resta dedicato a volti e ricerca semantica.
+
+La migrazione `0007` rimuove i vecchi suggerimenti e le categorie preimpostate rimaste inutilizzate, ma conserva le assegnazioni manuali, accettate e rifiutate. Le immagini fuori dal cestino vengono riaccodate alla prima attivazione del riconoscimento. Per accodarle di nuovo, usare **Impostazioni > Analisi > Riesegui scansione completa**. Le nuove etichette automatiche possono essere rifiutate dal dettaglio. La galleria **Volti e tag** elenca solo i tag effettivamente assegnati a elementi fuori dal cestino.
 
 Adapter `pipeline`: `GET /ping`, `POST /predict` multipart con `entries` e `image` oppure `text`. Le sezioni `clip.visual/textual` e `facial-recognition.detection/recognition` usano `modelName` e `options`. Supporta embedding come array o float32 little-endian base64. Il protocollo e interno a Immich: **verificare e fissare la versione sull'host remoto**, senza presumere compatibilita con tutte le release.
 

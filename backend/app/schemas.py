@@ -14,7 +14,9 @@ class ComfyNodeInput(BaseModel):
 class OllamaConnectionInput(BaseModel):
     id: str = Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$")
     url: str = Field(min_length=1, max_length=2048)
-    model: str = Field(min_length=1, max_length=255)
+    model: str = Field(default="", max_length=255)
+    clothing_model: str = Field(default="", max_length=255)
+    roles: list[Literal["prompt", "clothing"]] | None = Field(default=None, max_length=2)
 
 
 class ConnectionsInput(BaseModel):

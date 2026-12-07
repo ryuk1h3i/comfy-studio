@@ -76,7 +76,7 @@ export function SettingsPage() {
   const [diagnostics, setDiagnostics] = useState<Record<string, { ok: boolean; error?: string }> | null>(null)
   const [scanning, setScanning] = useState(false)
   const [renameTarget, setRenameTarget] = useState<Person | null>(null)
-  const [tagName, setTagName] = useState(''); const [tagDescription, setTagDescription] = useState(''); const [threshold, setThreshold] = useState(0.25)
+  const [tagName, setTagName] = useState('')
   const cache = useQueryClient(); const notice = useContext(Notice)
   useEffect(() => { if (query.data) setValue(structuredClone(query.data)) }, [query.data])
   if (query.isPending) return <Busy />
@@ -110,7 +110,15 @@ export function SettingsPage() {
       } catch (reason) { notice((reason as Error).message) }
       finally { setScanning(false) }
     }}><RotateCcw size={17} />{scanning ? 'Accodamento...' : 'Riesegui scansione completa'}</button></section>
-    <section className="settings-section"><h2>Vocabolario tag</h2><form className="form-stack" onSubmit={async event => { event.preventDefault(); await command('/tags', 'POST', { name: tagName, description: tagDescription || tagName, threshold }); setTagName(''); setTagDescription('') }}><div className="settings-fields"><label>Nome<input required maxLength={80} value={tagName} onChange={event => setTagName(event.target.value)} /></label><label>Descrizione visiva<input value={tagDescription} maxLength={300} onChange={event => setTagDescription(event.target.value)} /></label><label>Soglia similarità<input required type="number" min="-1" max="1" step="0.01" value={threshold} onChange={event => setThreshold(Number(event.target.value))} /></label></div><button className="secondary"><Plus size={17} />Salva tag</button></form><div className="vocabulary">{tags.data?.map(tag => <div key={tag.id}><div><strong>{tag.name}</strong><small>{tag.description} · {tag.threshold}</small></div><label className="check-label"><input type="checkbox" checked={tag.automatic} onChange={event => { if (event.target.checked && !confirm('Hai calibrato la soglia? La similarità non è una probabilità.')) return; command('/tags', 'POST', { ...tag, automatic: event.target.checked }) }} />Automatico</label><IconButton label="Modifica tag" onClick={() => { setTagName(tag.name); setTagDescription(tag.description); setThreshold(tag.threshold) }}><Save size={17} /></IconButton></div>)}</div></section>
+    <section className="settings-section"><h2>Tag</h2><form className="form-stack" onSubmit={async event => {
+      event.preventDefault()
+      if (!tagName.trim()) return
+      try {
+        await api('/tags', 'POST', { name: tagName.trim() })
+        await cache.invalidateQueries({ queryKey: ['tags'] })
+        setTagName(''); notice('Tag creato')
+      } catch (reason) { notice((reason as Error).message) }
+    }}><label>Nuovo tag manuale<input required maxLength={80} value={tagName} onChange={event => setTagName(event.target.value)} /></label><button className="secondary"><Plus size={17} />Crea tag</button></form><div className="vocabulary">{tags.data?.map(tag => <div key={tag.id}><strong>{tag.name}</strong></div>)}</div></section>
     <section className="settings-section"><h2>Persone</h2><div className="people-list">{people.data?.map(person => <div className="person-row" key={person.id}><img src={`/api/assets/${person.asset_id}/file/thumb`} alt={person.name} /><div><strong>{person.name}</strong><small>{person.count} immagini</small></div><IconButton label={`Rinomina ${person.name}`} onClick={() => setRenameTarget(person)}><Save size={17} /></IconButton><select aria-label={`Unisci ${person.name}`} value="" onChange={event => { if (event.target.value && confirm('Unire queste persone?')) command(`/people/${person.id}`, 'PATCH', { merge_into: event.target.value }) }}><option value="">Unisci a...</option>{people.data.filter(other => other.id !== person.id).map(other => <option key={other.id} value={other.id}>{other.name}</option>)}</select></div>)}</div></section>
     {renameTarget && <PersonNameDialog initialName={renameTarget.name} people={people.data || []} close={() => setRenameTarget(null)} save={async name => {
       await api(`/people/${renameTarget.id}`, 'PATCH', { name })
